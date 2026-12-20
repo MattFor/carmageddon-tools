@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# Smoke tests for carmageddon-pack-data and carmageddon-install.
+set -euo pipefail
+
+src=$(cd "$(dirname "$0")/.." && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fail() {
+    echo "FAIL: $*" >&2
+    exit 1
+}
+
+"$src/bin/carmageddon-pack-data" -h >/dev/null
+"$src/bin/carmageddon-install" -h >/dev/null
+
+mkdir -p "$tmp/game/DATA" "$tmp/game/MUSIC"
+echo ok >"$tmp/game/DATA/GENERAL.TXT"
+echo ogg >"$tmp/game/MUSIC/Track02.ogg"
+echo dos >"$tmp/game/CARMA.EXE"
+
+"$src/bin/carmageddon-pack-data" "$tmp/game" "$tmp/out.zip" >/dev/null
+listing=$(unzip -l "$tmp/out.zip")
+grep -q 'DATA/GENERAL.TXT' <<<"$listing" || fail 'missing DATA/GENERAL.TXT'
+grep -q 'MUSIC/Track02.ogg' <<<"$listing" || fail 'missing MUSIC/Track02.ogg'
+if grep -q 'CARMA.EXE' <<<"$listing"; then fail 'DOS exe leaked into zip'; fi
+
+echo dummy >"$tmp/a.apk"
+echo dummy >"$tmp/m.obb"
+if "$src/bin/carmageddon-install" dethrace "$tmp/a.apk" 2>/dev/null; then
+    fail 'accepted wrong SHA-256'
+fi
+
+cat >"$tmp/adb" <<'END'
+#!/bin/sh
+printf '%s\n' "$*" >>"$FAKE_ADB_LOG"
+END
+chmod +x "$tmp/adb"
+
+export ADB=$tmp/adb FAKE_ADB_LOG=$tmp/adb.log
+"$src/bin/carmageddon-install" dethrace "$tmp/a.apk" "$tmp/out.zip" --skip-hash
+"$src/bin/carmageddon-install" mobile "$tmp/a.apk" "$tmp/m.obb" --skip-hash
+grep -q "install -r --user 0 $tmp/a.apk" "$tmp/adb.log" || fail 'missing dethrace install'
+grep -q '/sdcard/Download/out.zip' "$tmp/adb.log" || fail 'missing data zip push'
+grep -q 'main.507.com.stainlessgames.carmageddon.obb' "$tmp/adb.log" || fail 'missing mobile obb push'
+echo ok

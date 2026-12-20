@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# carmageddon-pack-data: repackage your PC Carmageddon or Splat Pack archive/folder into a clean ZIP for Carmageddon Android Port (Dethrace).
+set -euo pipefail
+
+usage() {
+    cat <<'EOF'
+carmageddon-pack-data INPUT OUTPUT.zip
+carmageddon-pack-data -h
+
+Repackages a PC Carmageddon or Splat Pack folder or archive (.7z, .zip) into a
+clean ZIP containing only DATA/ and MUSIC/ (dropping DOS binaries), ready for
+import in armac911/Carmageddon-Android-Port.
+EOF
+}
+
+die() {
+    printf 'carmageddon-pack-data: %s\n' "$*" >&2
+    exit 1
+}
+
+case ${1:-} in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+esac
+
+(($# == 2)) || {
+    usage >&2
+    exit 2
+}
+src=$1
+out=$2
+[[ -e $src ]] || die "input not found: $src"
+
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+if [[ -d $src ]]; then
+    root=$src
+elif [[ $src == *.7z ]]; then
+    command -v 7z >/dev/null 2>&1 || die "7z is required to unpack .7z archives"
+    7z x -y "-o$work/extract" "$src" >/dev/null
+    root="$work/extract"
+elif [[ $src == *.zip ]]; then
+    command -v unzip >/dev/null 2>&1 || die "unzip is required to unpack .zip archives"
+    unzip -q "$src" -d "$work/extract"
+    root="$work/extract"
+else
+    die "unsupported input format (expected folder, .7z, or .zip): $src"
+fi
+
+data_dir=$(find "$root" -maxdepth 3 -type d -iname DATA -print -quit)
+[[ -n $data_dir ]] || die "no DATA directory found in $src"
+base=$(dirname "$data_dir")
+
+mkdir -p "$work/stage"
+cp -a "$data_dir" "$work/stage/DATA"
+music_dir=$(find "$base" -maxdepth 1 -type d -iname MUSIC -print -quit)
+[[ -n $music_dir ]] && cp -a "$music_dir" "$work/stage/MUSIC"
+
+mkdir -p "$(dirname "$out")"
+out_abs=$(cd "$(dirname "$out")" && pwd)/$(basename "$out")
+rm -f "$out_abs"
+(cd "$work/stage" && zip -q -r "$out_abs" .)
+printf 'wrote %s\n' "$out"

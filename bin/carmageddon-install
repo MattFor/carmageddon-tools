@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# carmageddon-install: install Carmageddon on 64-bit Android (Route A: Dethrace ARM64, or Route B: 2013 Mobile via Armbat).
+set -euo pipefail
+
+DETHRACE_SHA256="ca8163b3991a4078b80a3ee0cc74a4dad864a5e6a16967e214b08d7ceee1b3d8"
+MOBILE_APK_SHA256="71c449d4a77b2226577908f3864e9d3c0fb14f01b88d155d04269e429c13251b"
+MOBILE_OBB_SHA256="f35bed98ef82c7c5b316437a3bb5cb89d2c0f917f06a9e07e4718024dc4a59e3"
+MOBILE_PKG="com.stainlessgames.carmageddon"
+MOBILE_OBB_NAME="main.507.com.stainlessgames.carmageddon.obb"
+
+usage() {
+    cat <<'EOF'
+carmageddon-install dethrace APK [DATA_ZIP...] [--skip-hash] [--serial SERIAL]
+carmageddon-install mobile APK OBB [--skip-hash] [--serial SERIAL]
+carmageddon-install -h
+
+Modes:
+  dethrace   Install armac911/Carmageddon-Android-Port ARM64 APK and optionally push
+             prepared DATA/MUSIC ZIPs to /sdcard/Download/ for in-app import.
+  mobile     Push authentic Stainless Games v1.8.507 APK and OBB into /sdcard/armbat/
+             for Armbat v0.2.2+ (includes Android 17 FMOD audio fix).
+
+Environment:
+  ADB               adb binary (default: adb on PATH or $ANDROID_HOME/platform-tools/adb)
+  ANDROID_SERIAL    target device serial
+EOF
+}
+
+die() {
+    printf 'carmageddon-install: %s\n' "$*" >&2
+    exit 1
+}
+
+find_adb() {
+    if [[ -n ${ADB:-} ]]; then
+        printf '%s\n' "$ADB"
+        return
+    fi
+    if command -v adb >/dev/null 2>&1; then
+        command -v adb
+        return
+    fi
+    local root
+    for root in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "$HOME/applications/android-sdk" "$HOME/Android/Sdk"; do
+        if [[ -n $root && -x "$root/platform-tools/adb" ]]; then
+            printf '%s\n' "$root/platform-tools/adb"
+            return
+        fi
+    done
+    die "adb not found: put platform-tools on PATH or set ANDROID_HOME"
+}
+
+skip_hash=0
+serial=${ANDROID_SERIAL:-}
+pos=()
+while (($#)); do
+    case $1 in
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        --skip-hash)
+            skip_hash=1
+            shift
+            ;;
+        --serial | -s)
+            (($# >= 2)) || die "missing argument for $1"
+            serial=$2
+            shift 2
+            ;;
+        --)
+            shift
+            pos+=("$@")
+            break
+            ;;
+        -*)
+            die "unknown option: $1"
+            ;;
+        *)
+            pos+=("$1")
+            shift
+            ;;
+    esac
+done
+
+((${#pos[@]} >= 2)) || {
+    usage >&2
+    exit 2
+}
+mode=${pos[0]}
+apk=${pos[1]}
+[[ -f $apk ]] || die "APK not found: $apk"
+
+adb_bin=$(find_adb)
+adb_args=()
+[[ -n $serial ]] && adb_args+=(-s "$serial")
+
+case $mode in
+    dethrace)
+        if ((! skip_hash)); then
+            got=$(sha256sum "$apk" | awk '{print $1}')
+            [[ $got == "$DETHRACE_SHA256" ]] || die "APK SHA-256 mismatch: $got (pass --skip-hash to override)"
+        fi
+        "$adb_bin" "${adb_args[@]}" install -r --user 0 "$apk"
+        for ((i = 2; i < ${#pos[@]}; i++)); do
+            z=${pos[i]}
+            [[ -f $z ]] || die "data ZIP not found: $z"
+            "$adb_bin" "${adb_args[@]}" push "$z" "/sdcard/Download/$(basename "$z")"
+        done
+        ;;
+    mobile)
+        ((${#pos[@]} == 3)) || {
+            usage >&2
+            exit 2
+        }
+        obb=${pos[2]}
+        [[ -f $obb ]] || die "OBB not found: $obb"
+        if ((! skip_hash)); then
+            h1=$(sha256sum "$apk" | awk '{print $1}')
+            h2=$(sha256sum "$obb" | awk '{print $1}')
+            [[ $h1 == "$MOBILE_APK_SHA256" ]] || die "APK SHA-256 mismatch: $h1 (pass --skip-hash to override)"
+            [[ $h2 == "$MOBILE_OBB_SHA256" ]] || die "OBB SHA-256 mismatch: $h2 (pass --skip-hash to override)"
+        fi
+        "$adb_bin" "${adb_args[@]}" shell "mkdir -p /sdcard/armbat/android/obb/$MOBILE_PKG"
+        "$adb_bin" "${adb_args[@]}" push "$apk" "/sdcard/armbat/$MOBILE_PKG-1.8.507.apk"
+        "$adb_bin" "${adb_args[@]}" push "$obb" "/sdcard/armbat/android/obb/$MOBILE_PKG/$MOBILE_OBB_NAME"
+        printf 'pushed Carmageddon (2013 Mobile) APK and OBB into /sdcard/armbat/\n'
+        ;;
+    *)
+        die "unknown mode '$mode' (want dethrace or mobile)"
+        ;;
+esac
