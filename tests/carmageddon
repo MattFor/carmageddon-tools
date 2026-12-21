@@ -24,6 +24,19 @@ grep -q 'DATA/GENERAL.TXT' <<<"$listing" || fail 'missing DATA/GENERAL.TXT'
 grep -q 'MUSIC/Track02.ogg' <<<"$listing" || fail 'missing MUSIC/Track02.ogg'
 if grep -q 'CARMA.EXE' <<<"$listing"; then fail 'DOS exe leaked into zip'; fi
 
+mkdir "$tmp/evil"
+cp -R "$tmp/game/DATA" "$tmp/evil/DATA"
+echo private >"$tmp/private"
+ln -s "$tmp/private" "$tmp/evil/DATA/RACES.TXT"
+(cd "$tmp/evil" && zip -q -r -y ../evil.zip .)
+if "$src/bin/carmageddon-pack-data" "$tmp/evil.zip" "$tmp/leak.zip" >/dev/null 2>&1; then fail 'followed a link out of the archive'; fi
+
+mkdir "$tmp/fake"
+printf '#!/bin/sh\nexit 1\n' >"$tmp/fake/zip"
+chmod +x "$tmp/fake/zip"
+if PATH=$tmp/fake:$PATH "$src/bin/carmageddon-pack-data" "$tmp/out.zip" "$tmp/out.zip" >/dev/null; then fail 'a failed zip reported success'; fi
+[[ -s $tmp/out.zip ]] || fail 'a failed zip deleted the old file'
+
 echo dummy >"$tmp/a.apk"
 echo dummy >"$tmp/m.obb"
 if "$src/bin/carmageddon-install" dethrace "$tmp/a.apk" 2>/dev/null; then
@@ -37,6 +50,8 @@ END
 chmod +x "$tmp/adb"
 
 export ADB=$tmp/adb FAKE_ADB_LOG=$tmp/adb.log
+if "$src/bin/carmageddon-install" dethrace "$tmp/a.apk" "$tmp/missing.zip" --skip-hash 2>/dev/null; then fail 'accepted a missing ZIP'; fi
+if grep -q install "$tmp/adb.log" 2>/dev/null; then fail 'installed before it checked the ZIPs'; fi
 "$src/bin/carmageddon-install" dethrace "$tmp/a.apk" "$tmp/out.zip" --skip-hash
 "$src/bin/carmageddon-install" mobile "$tmp/a.apk" "$tmp/m.obb" --skip-hash
 grep -q "install -r --user 0 $tmp/a.apk" "$tmp/adb.log" || fail 'missing dethrace install'

@@ -50,6 +50,11 @@ else
     die "unsupported input format (expected folder, .7z, or .zip): $src"
 fi
 
+# cp and zip below would follow a link in a hostile archive to a file of this computer
+if [[ $root == "$work/extract" && -n $(find "$root" -type l -print -quit) ]]; then
+    die "$src holds symbolic links, which no Carmageddon archive needs"
+fi
+
 data_dir=$(find "$root" -maxdepth 3 -type d -iname DATA -print -quit)
 [[ -n $data_dir ]] || die "no DATA directory found in $src"
 base=$(dirname "$data_dir")
@@ -61,6 +66,9 @@ music_dir=$(find "$base" -maxdepth 1 -type d -iname MUSIC -print -quit)
 
 mkdir -p "$(dirname "$out")"
 out_abs=$(cd "$(dirname "$out")" && pwd)/$(basename "$out")
-rm -f "$out_abs"
-(cd "$work/stage" && zip -q -r "$out_abs" .)
+# a failed zip must not cost the old output, which can also be the input
+trap 'rm -rf "$work" "$out_abs.part"' EXIT
+rm -f "$out_abs.part"
+(cd "$work/stage" && zip -q -r "$out_abs.part" .)
+mv -f "$out_abs.part" "$out_abs"
 printf 'wrote %s\n' "$out"

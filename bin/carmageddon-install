@@ -94,6 +94,8 @@ apk=${pos[1]}
 adb_bin=$(find_adb)
 adb_args=()
 [[ -n $serial ]] && adb_args+=(-s "$serial")
+# an idle adb server can make sound crackle on some computers: stop the one this run starts
+pgrep -x adb >/dev/null || trap '"$adb_bin" kill-server >/dev/null 2>&1 || true' EXIT
 
 case $mode in
     dethrace)
@@ -101,10 +103,11 @@ case $mode in
             got=$(sha256sum "$apk" | awk '{print $1}')
             [[ $got == "$DETHRACE_SHA256" ]] || die "APK SHA-256 mismatch: $got (pass --skip-hash to override)"
         fi
-        "$adb_bin" "${adb_args[@]}" install -r --user 0 "$apk"
-        for ((i = 2; i < ${#pos[@]}; i++)); do
-            z=${pos[i]}
+        for z in "${pos[@]:2}"; do
             [[ -f $z ]] || die "data ZIP not found: $z"
+        done
+        "$adb_bin" "${adb_args[@]}" install -r --user 0 "$apk"
+        for z in "${pos[@]:2}"; do
             "$adb_bin" "${adb_args[@]}" push "$z" "/sdcard/Download/$(basename "$z")"
         done
         ;;
