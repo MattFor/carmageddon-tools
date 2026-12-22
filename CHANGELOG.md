@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.0.0] - 07:56 CET 22-12-2026
 
 ### Added
 
@@ -17,3 +17,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Back key opens the pause menu, and the game pauses when you leave it.
 - The settings show `MattFor Edition` and its version.
 - POSIX `install` script.
+
+[1.0.0]: https://github.com/MattFor/carmageddon-tools/releases/tag/v1.0.0
