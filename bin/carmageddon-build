@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# carmageddon-build: build Carmageddon for 64-bit Android phones, with the data of your own PC copy inside.
+set -euo pipefail
+here=$(dirname "$(dirname "$(readlink -f "$0")")")/android
+
+usage() {
+    cat <<'EOF'
+carmageddon-build DATA_DIR [OUT.apk]
+  DATA_DIR   the folder with carmageddon-original-data.zip, carmageddon-splatpack-data.zip or both;
+             carmageddon-pack-data makes them
+  OUT.apk    default: carmageddon-VERSION.apk in this folder
+
+ANDROID_HOME=DIR        Android SDK: platform android-35, build-tools 36.0.0, cmake 3.22.1
+ANDROID_NDK_HOME=DIR    Android NDK 27.2.12479018; default: the one in ANDROID_HOME/ndk
+WORK=DIR                build folder; default: ~/.cache/carmageddon-tools
+JOBS=N                  compiler jobs; default: one for each processor
+KEYSTORE=FILE           signing key, with KEY_ALIAS and KEY_PASS_FILE; default: one that is made on first use
+KEYSTORE=none           leave the APK unsigned
+EDITION_VERSION=X.Y.Z   the version after "MattFor Edition" in the app; default: the newest release in CHANGELOG.md
+EOF
+}
+
+die() {
+    printf 'carmageddon-build: %s\n' "$*" >&2
+    exit 1
+}
+
+case ${1:-} in
+    -h | --help)
+        usage
+        exit 0
+        ;;
+esac
+(($# == 1 || $# == 2)) || {
+    usage >&2
+    exit 2
+}
+
+export EDITION_VERSION=${EDITION_VERSION:-$(sed -n '/^## \[\([0-9.]*\)\].*/{s//\1/p;q}' "$here/../CHANGELOG.md")}
+EDITION_VERSION=${EDITION_VERSION:-1.0.0} # no release yet
+[[ $EDITION_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "EDITION_VERSION is not X.Y.Z: $EDITION_VERSION"
+[[ -d $1 ]] || die "no folder $1"
+zips=()
+for edition in original splatpack; do
+    zip=$1/carmageddon-$edition-data.zip
+    [[ -f $zip ]] || continue
+    unzip -Z1 "$zip" 'DATA/*' >/dev/null 2>&1 || die "$zip has no DATA folder: make it with carmageddon-pack-data"
+    zips+=("$(realpath "$zip")")
+done
+((${#zips[@]})) || die "no carmageddon-original-data.zip or carmageddon-splatpack-data.zip in $1"
+out=$(realpath -m "${2:-carmageddon-$EDITION_VERSION.apk}")
+tools=${ANDROID_HOME:?set ANDROID_HOME to the Android SDK}/build-tools/36.0.0
+[[ -x $tools/apksigner ]] || die "no build-tools 36.0.0 in $ANDROID_HOME"
+keystore=${KEYSTORE:-${XDG_DATA_HOME:-$HOME/.local/share}/carmageddon-tools/key.jks} alias=${KEY_ALIAS:-port}
+[[ -z ${KEYSTORE:-} || $KEYSTORE == none || -f $KEYSTORE ]] || die "no key $KEYSTORE"
+keystore=$(realpath -m "$keystore")
+
+upstream=https://github.com/armac911/Carmageddon-Android-Port
+commit=803f2e491057b76e0bfca162d7a84041ead82627
+sdl=2.30.10 sdl_sha=f59adf36a0fcf4c94198e7d3d776c1b3824211ab7aeebeb31fe19836661196aa
+
+work=${WORK:-${XDG_CACHE_HOME:-$HOME/.cache}/carmageddon-tools}
+mkdir -p "$work"
+cd "$work"
+# only these files: Gradle packs everything that is in this folder
+rm -rf data
+mkdir data
+cp "${zips[@]}" data/
+
+[[ -d src/.git ]] || git clone -q "$upstream" src
+git -C src checkout -qf "$commit"
+git -C src clean -qfd
+git -C src apply "$here/port.patch"
+install -Dm644 -t src/android/app/src/main/java/port/saves "$here"/save-kit/java/port/saves/*.java
+
+[[ -f SDL2-$sdl.tar.gz ]] || curl -fsSLO "https://github.com/libsdl-org/SDL/releases/download/release-$sdl/SDL2-$sdl.tar.gz"
+echo "$sdl_sha  SDL2-$sdl.tar.gz" | sha256sum -c --quiet - || die "SDL2-$sdl.tar.gz is damaged: remove it from $work"
+if [[ ! -f src/android/app/jni/SDL/CMakeLists.txt ]]; then
+    mkdir -p src/android/app/jni/SDL
+    tar -xzf "SDL2-$sdl.tar.gz" -C src/android/app/jni/SDL --strip-components=1
+fi
+
+export CMAKE_BUILD_PARALLEL_LEVEL=${JOBS:-$(nproc)}
+(cd src/android && bash ./gradlew --no-daemon "--max-workers=$CMAKE_BUILD_PARALLEL_LEVEL" -Dorg.gradle.jvmargs=-Xmx2g \
+    -PgameData="$PWD/../../data" assembleRelease)
+"$tools/zipalign" -P 16 -f 4 src/android/app/build/outputs/apk/release/app-release-unsigned.apk unsigned.apk
+mkdir -p "$(dirname "$out")"
+
+if [[ ${KEYSTORE:-} == none ]]; then
+    mv unsigned.apk "$out"
+    printf '%s\n' "$out"
+    exit
+fi
+# Android installs an update only when it has the same signature, so the key is made once and kept
+if [[ ! -f $keystore ]]; then
+    mkdir -p "$(dirname "$keystore")"
+    (umask 077 && keytool -genkeypair -keystore "$keystore" -storetype PKCS12 -alias "$alias" -keyalg RSA -keysize 2048 \
+        -validity 36500 -storepass android -keypass android -dname CN=carmageddon-tools >/dev/null 2>&1) \
+        || die "keytool made no key"
+fi
+pass=pass:android
+[[ -z ${KEY_PASS_FILE:-} ]] || pass=file:$KEY_PASS_FILE
+"$tools/apksigner" sign --v4-signing-enabled false --ks "$keystore" --ks-key-alias "$alias" --ks-pass "$pass" --out "$out" unsigned.apk
+"$tools/apksigner" verify "$out"
+rm unsigned.apk
+printf '%s\n' "$out"

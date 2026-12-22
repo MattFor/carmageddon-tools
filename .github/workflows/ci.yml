@@ -42,7 +42,7 @@ jobs:
           tmp=$(mktemp -d)
           HOME="$tmp" ./install >/dev/null
           test -x "$tmp/.local/bin/carmageddon-pack-data"
-          test -x "$tmp/.local/bin/carmageddon-install"
+          test -x "$tmp/.local/bin/carmageddon-build"
           HOME="$tmp" ./install --remove
           test ! -e "$tmp/.local/bin/carmageddon-pack-data"
-          test ! -e "$tmp/.local/bin/carmageddon-install"
+          test ! -e "$tmp/.local/bin/carmageddon-build"

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Smoke tests for carmageddon-pack-data and carmageddon-install.
+# Smoke tests for carmageddon-pack-data and carmageddon-build.
 set -euo pipefail
 
 src=$(cd "$(dirname "$0")/.." && pwd)
@@ -11,7 +11,7 @@ fail() {
 }
 
 "$src/bin/carmageddon-pack-data" -h >/dev/null
-"$src/bin/carmageddon-install" -h >/dev/null
+"$src/bin/carmageddon-build" -h >/dev/null
 
 mkdir -p "$tmp/game/DATA" "$tmp/game/MUSIC"
 echo ok >"$tmp/game/DATA/GENERAL.TXT"
@@ -37,24 +37,32 @@ chmod +x "$tmp/fake/zip"
 if PATH=$tmp/fake:$PATH "$src/bin/carmageddon-pack-data" "$tmp/out.zip" "$tmp/out.zip" >/dev/null; then fail 'a failed zip reported success'; fi
 [[ -s $tmp/out.zip ]] || fail 'a failed zip deleted the old file'
 
-echo dummy >"$tmp/a.apk"
-echo dummy >"$tmp/m.obb"
-if "$src/bin/carmageddon-install" dethrace "$tmp/a.apk" 2>/dev/null; then
-    fail 'accepted wrong SHA-256'
-fi
+# the build stops before the first download when its input is wrong
+build=$src/bin/carmageddon-build
+mkdir -p "$tmp/sdk/build-tools/36.0.0" "$tmp/data"
+printf '#!/bin/sh\n' >"$tmp/sdk/build-tools/36.0.0/apksigner"
+printf '#!/bin/sh\necho "$*" >>"%s/git.log"\nexit 1\n' "$tmp" >"$tmp/fake/git"
+rm "$tmp/fake/zip"
+chmod +x "$tmp/sdk/build-tools/36.0.0/apksigner" "$tmp/fake/git"
+export ANDROID_HOME=$tmp/sdk WORK=$tmp/work PATH=$tmp/fake:$PATH
+unset KEYSTORE EDITION_VERSION
+refused() { # refused TEXT CMD...
+    local text=$1
+    shift
+    if "$@" 2>"$tmp/log"; then fail "no error, expected: $text"; fi
+    grep -q "$text" "$tmp/log" || fail "expected \"$text\", got: $(<"$tmp/log")"
+    [[ ! -e $tmp/git.log ]] || fail "went on after: $text"
+}
+refused 'no carmageddon-original-data.zip' "$build" "$tmp/data"
+(cd "$tmp/game" && zip -q ../data/carmageddon-original-data.zip CARMA.EXE)
+refused 'has no DATA folder' "$build" "$tmp/data"
+cp "$tmp/out.zip" "$tmp/data/carmageddon-original-data.zip"
+refused 'EDITION_VERSION is not' env EDITION_VERSION=1.0 "$build" "$tmp/data"
+refused 'no key' env KEYSTORE="$tmp/none.jks" "$build" "$tmp/data"
 
-cat >"$tmp/adb" <<'END'
-#!/bin/sh
-printf '%s\n' "$*" >>"$FAKE_ADB_LOG"
-END
-chmod +x "$tmp/adb"
-
-export ADB=$tmp/adb FAKE_ADB_LOG=$tmp/adb.log
-if "$src/bin/carmageddon-install" dethrace "$tmp/a.apk" "$tmp/missing.zip" --skip-hash 2>/dev/null; then fail 'accepted a missing ZIP'; fi
-if grep -q install "$tmp/adb.log" 2>/dev/null; then fail 'installed before it checked the ZIPs'; fi
-"$src/bin/carmageddon-install" dethrace "$tmp/a.apk" "$tmp/out.zip" --skip-hash
-"$src/bin/carmageddon-install" mobile "$tmp/a.apk" "$tmp/m.obb" --skip-hash
-grep -q "install -r --user 0 $tmp/a.apk" "$tmp/adb.log" || fail 'missing dethrace install'
-grep -q '/sdcard/Download/out.zip' "$tmp/adb.log" || fail 'missing data zip push'
-grep -q 'main.507.com.stainlessgames.carmageddon.obb' "$tmp/adb.log" || fail 'missing mobile obb push'
+# good input: only the data files go to the folder that Gradle packs
+echo private >"$tmp/data/notes.txt"
+if "$build" "$tmp/data" 2>/dev/null; then fail 'went on after git failed'; fi
+[[ $(ls "$tmp/work/data") == carmageddon-original-data.zip ]] || fail 'wrong files for the package'
+grep -q clone "$tmp/git.log" || fail 'good input was refused'
 echo ok

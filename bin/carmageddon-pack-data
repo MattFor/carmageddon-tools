@@ -9,7 +9,7 @@ carmageddon-pack-data -h
 
 Repackages a PC Carmageddon or Splat Pack folder or archive (.7z, .zip) into a
 clean ZIP containing only DATA/ and MUSIC/ (dropping DOS binaries), ready for
-import in armac911/Carmageddon-Android-Port.
+carmageddon-build or for the import page of the app.
 EOF
 }
 

@@ -1,0 +1,1961 @@
+diff --git a/android/app/build.gradle b/android/app/build.gradle
+index 55ddfe1..c71194b 100644
+--- a/android/app/build.gradle
++++ b/android/app/build.gradle
+@@ -3,20 +3,22 @@ apply plugin: 'com.android.application'
+ android {
+     namespace "com.dethrace.android"
+     compileSdkVersion 35
+-    buildToolsVersion "35.0.0"
+-    ndkVersion "28.2.13676358"
++    buildToolsVersion "36.0.0"
++    ndkVersion "27.2.12479018"
++    if (System.getenv("ANDROID_NDK_HOME")) ndkPath System.getenv("ANDROID_NDK_HOME")
+ 
+     defaultConfig {
+-        applicationId "com.androgaming.carma.next"
+-        minSdkVersion 24
++        applicationId "com.dethrace.carmageddon"
++        minSdkVersion 29
+         targetSdkVersion 35
+-        versionCode 32
+-        versionName "0.9.7"
++        versionCode 38
++        versionName System.getenv("EDITION_VERSION") ?: "dev"
+ 
+         externalNativeBuild {
+             cmake {
+                 arguments "-DANDROID_STL=c++_static",
+-                          "-DANDROID_PLATFORM=android-24",
++                          "-DANDROID_PLATFORM=android-29",
++                          "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+                           "-DCMAKE_BUILD_TYPE=Release"
+                 cFlags "-O2"
+                 abiFilters 'arm64-v8a'
+@@ -48,8 +50,12 @@ android {
+         jniLibs { useLegacyPackaging true }
+     }
+ 
++    androidResources { noCompress 'zip' }
++
++    // -PgameData=DIR: a folder with carmageddon-original-data.zip and carmageddon-splatpack-data.zip
+     sourceSets.main {
+         jniLibs.srcDir 'libs'
++        if (project.hasProperty('gameData')) assets.srcDir project.property('gameData')
+     }
+ 
+     applicationVariants.all { variant ->
+@@ -59,6 +65,7 @@ android {
+ 
+     lint {
+         abortOnError false
++        checkReleaseBuilds false
+     }
+ 
+     compileOptions {
+@@ -74,7 +81,7 @@ dependencies {
+ // The installer reader is an Android PIE packaged in the read-only native lib directory.
+ tasks.named("preBuild").configure {
+     doFirst {
+-        if (!file("libs/arm64-v8a/libinnoextract.so").isFile()) {
++        if (!project.hasProperty('gameData') && !file("libs/arm64-v8a/libinnoextract.so").isFile()) {
+             throw new GradleException("Missing installer helper: run android/scripts/setup-importer.sh first")
+         }
+     }
+diff --git a/android/app/src/main/AndroidManifest.xml b/android/app/src/main/AndroidManifest.xml
+index f198e0c..81c9a13 100644
+--- a/android/app/src/main/AndroidManifest.xml
++++ b/android/app/src/main/AndroidManifest.xml
+@@ -15,32 +15,45 @@
+     <uses-permission android:name="android.permission.VIBRATE" />
+ 
+     <application android:name=".CarmaApplication" android:label="@string/app_name"
+-        android:icon="@drawable/carmageddon_icon"
++        android:icon="@mipmap/icon"
+         android:extractNativeLibs="true"
+         android:allowBackup="false"
+         android:theme="@style/AppTheme"
++        android:enableOnBackInvokedCallback="false"
+         android:hardwareAccelerated="true" >
+ 
++        <!-- Save kit: "Back up save" and "Restore save" on the icon, and the adb door -->
++        <meta-data android:name="port.saves.skip" android:value="data/app_game" />
++        <provider android:name="port.saves.SaveStart" android:authorities="${applicationId}.saves.start" android:exported="false" android:initOrder="1000" />
++        <provider android:name="port.saves.SaveProvider" android:authorities="${applicationId}.saves" android:exported="true" android:permission="android.permission.DUMP" android:process=":saves" />
++        <activity android:name="port.saves.SaveActivity" android:exported="false" android:process=":saves" android:taskAffinity="${applicationId}.saves" android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode|fontScale|locale|layoutDirection" />
++
+         <activity android:name=".DethraceActivity"
+             android:label="@string/app_name"
+             android:alwaysRetainTaskState="true"
+             android:launchMode="singleInstance"
+-            android:screenOrientation="landscape"
+-            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
++            android:screenOrientation="sensorLandscape"
++            android:configChanges="mcc|mnc|touchscreen|density|fontScale|fontWeightAdjustment|colorMode|grammaticalGender|layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+             android:preferMinimalPostProcessing="true"
+             android:exported="false" />
+         <activity android:name=".ControlEditorActivity"
+-            android:screenOrientation="landscape"
++            android:screenOrientation="sensorLandscape"
+             android:theme="@android:style/Theme.Material.Light.NoActionBar"
+             android:exported="false" />
+         <activity android:name=".LauncherActivity"
+             android:theme="@style/LauncherTheme"
+-            android:screenOrientation="landscape"
++            android:screenOrientation="sensorLandscape"
++            android:exported="false" />
++        <activity android:name=".StartActivity"
++            android:theme="@style/StartTheme"
++            android:screenOrientation="sensorLandscape"
++            android:configChanges="mcc|mnc|touchscreen|density|fontScale|fontWeightAdjustment|colorMode|grammaticalGender|layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation"
+             android:exported="true">
+             <intent-filter>
+                 <action android:name="android.intent.action.MAIN" />
+                 <category android:name="android.intent.category.LAUNCHER" />
+             </intent-filter>
++            <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
+         </activity>
+     </application>
+ </manifest>
+diff --git a/android/app/src/main/java/com/dethrace/android/CarmaApplication.java b/android/app/src/main/java/com/dethrace/android/CarmaApplication.java
+index ffaf03d..f7c7111 100644
+--- a/android/app/src/main/java/com/dethrace/android/CarmaApplication.java
++++ b/android/app/src/main/java/com/dethrace/android/CarmaApplication.java
+@@ -2,6 +2,15 @@ package com.dethrace.android;
+ 
+ public final class CarmaApplication extends android.app.Application {
+     @Override public void onCreate(){
+-        super.onCreate();ErrorLogs.install(this);ErrorLogs.recoverAsync(this);
++        super.onCreate();
++        if(getProcessName().endsWith(":saves"))return; // the save kit alone
++        // First start only: a choice made in the settings stays.
++        setDefault("display","aspect","fill");
++        setDefault("graphics","fps_cap","120");
++        ErrorLogs.install(this);ErrorLogs.recoverAsync(this);
++    }
++    private void setDefault(String store,String key,String value){
++        android.content.SharedPreferences p=getSharedPreferences(store,0);
++        if(!p.contains(key))p.edit().putString(key,value).apply();
+     }
+ }
+diff --git a/android/app/src/main/java/com/dethrace/android/ControlEditorActivity.java b/android/app/src/main/java/com/dethrace/android/ControlEditorActivity.java
+index 4fb4387..30454aa 100644
+--- a/android/app/src/main/java/com/dethrace/android/ControlEditorActivity.java
++++ b/android/app/src/main/java/com/dethrace/android/ControlEditorActivity.java
+@@ -25,8 +25,11 @@ public class ControlEditorActivity extends Activity {
+             android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+         LinearLayout root=new LinearLayout(this);
+         root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(Color.rgb(23,29,36));
++        root.setOnApplyWindowInsetsListener((v,insets)->{
++            int side=SafeEdge.side(this,insets),end=SafeEdge.end(this,insets);
++            v.setPadding(side,end,side,end); return insets;
++        });
+         LinearLayout tools=new LinearLayout(this); tools.setGravity(Gravity.CENTER_VERTICAL);
+-        tools.setPadding(dp(16),0,dp(16),0);
+         sizeLabel=new TextView(this);sizeLabel.setTextColor(Color.WHITE);sizeLabel.setTextSize(16);
+         tools.addView(sizeLabel,new LinearLayout.LayoutParams(dp(95),dp(48)));
+         size=new SeekBar(this);size.setMax(70);
+@@ -42,7 +45,7 @@ public class ControlEditorActivity extends Activity {
+             else hint.setText(UiLanguage.text(preview.getEditMessage()));
+         });
+         root.addView(actions);
+-        hint=new TextView(this);hint.setTextColor(Color.LTGRAY);hint.setTextSize(12);hint.setGravity(Gravity.CENTER);
++        hint=new TextView(this);hint.setTextColor(Color.LTGRAY);hint.setTextSize(14);hint.setGravity(Gravity.CENTER);
+         hint.setText(UiLanguage.text("Drag controls to move. Tap an icon for its name. Recovery needs a 0.6 second hold."));
+         root.addView(hint);
+         FrameLayout area=new FrameLayout(this);
+@@ -75,8 +78,8 @@ public class ControlEditorActivity extends Activity {
+         setContentView(root);
+     }
+     private void button(LinearLayout row,String label,Runnable action){
+-        Button button=new Button(this);button.setText(UiLanguage.text(label));button.setTextSize(12);button.setAllCaps(false);
++        Button button=new Button(this);button.setText(UiLanguage.text(label));button.setTextSize(14);button.setAllCaps(false);
+         button.setOnClickListener(v->{action.run();hint.setText(UiLanguage.text(preview.getEditMessage()));});
+-        row.addView(button,new LinearLayout.LayoutParams(0,dp(44),1));
++        row.addView(button,new LinearLayout.LayoutParams(0,dp(48),1));
+     }
+ }
+diff --git a/android/app/src/main/java/com/dethrace/android/DethraceActivity.java b/android/app/src/main/java/com/dethrace/android/DethraceActivity.java
+index 3bf3a51..0cfef99 100644
+--- a/android/app/src/main/java/com/dethrace/android/DethraceActivity.java
++++ b/android/app/src/main/java/com/dethrace/android/DethraceActivity.java
+@@ -48,6 +48,7 @@ public class DethraceActivity extends SDLActivity {
+     private native boolean nativeTakeImpact();
+     private native void nativeTouch(int mask, int axis, boolean steering);
+     private native void nativeResetTouch();
++    private native void nativeControls(float[] parts);
+     private native void nativeSubmitText(int session, String text, boolean accept);
+     private android.app.AlertDialog textDialog;
+ 
+@@ -74,7 +75,8 @@ public class DethraceActivity extends SDLActivity {
+                         char c = source.charAt(i);
+                         if (c >= 32 && c <= 126) clean.append(c);
+                     }
+-                    return clean.toString();
++                    // null keeps the keyboard's composing marks; a new string makes some keyboards repeat letters
++                    return clean.length() == end - start ? null : clean;
+                 }, new android.text.InputFilter.LengthFilter(maxLength)
+             });
+             edit.setText(initial);
+@@ -104,7 +106,7 @@ public class DethraceActivity extends SDLActivity {
+             });
+             dialog.setOnShowListener(d -> {
+                 dialog.getWindow().setGravity(android.view.Gravity.TOP | android.view.Gravity.CENTER_HORIZONTAL);
+-                dialog.getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels-(int)(32*density), (int)(560*density)), ViewGroup.LayoutParams.WRAP_CONTENT);
++                dialog.getWindow().setLayout(Math.min(getResources().getDisplayMetrics().widthPixels-(int)(88*density), (int)(560*density)), ViewGroup.LayoutParams.WRAP_CONTENT);
+                 edit.requestFocus();
+                 dialog.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+                 edit.postDelayed(() -> {
+@@ -123,6 +125,7 @@ public class DethraceActivity extends SDLActivity {
+     @Override protected void onPause() {
+         ErrorLogs.event("game.onPause");
+         if (mOverlay != null) mOverlay.reset();
++        mUiHandler.removeCallbacks(mPollRaceState);
+         mUiHandler.removeCallbacks(mPollMonitor);
+         try { nativeProfilePause(); } catch (UnsatisfiedLinkError ignored) {}
+         if (diagnostics != null) diagnostics.pause();
+@@ -134,6 +137,8 @@ public class DethraceActivity extends SDLActivity {
+         super.onResume();
+         ErrorLogs.event("game.onResume");
+         if (diagnostics != null) diagnostics.resume();
++        mUiHandler.removeCallbacks(mPollRaceState);
++        if (mOverlay != null) mUiHandler.post(mPollRaceState);
+         mUiHandler.removeCallbacks(mPollMonitor);
+         if (mMonitor != null) mUiHandler.postDelayed(mPollMonitor, 500);
+     }
+@@ -160,9 +165,17 @@ public class DethraceActivity extends SDLActivity {
+ 
+     @Override
+     protected String[] getArguments() {
++        return new String[] { "-hires", "--fps="+fpsCap() };
++    }
++    private String fpsCap() {
+         String cap=getSharedPreferences("graphics",MODE_PRIVATE).getString("fps_cap","60");
+-        if (!"60".equals(cap) && !"120".equals(cap) && !"144".equals(cap) && !"0".equals(cap)) cap="60";
+-        return new String[] { "-hires", "--fps="+cap };
++        return "120".equals(cap) || "144".equals(cap) || "0".equals(cap) ? cap : "60";
++    }
++
++    /** Back is the game's Escape key; the default would end the race without a question. */
++    @Override public void onBackPressed() {
++        SDLActivity.onNativeKeyDown(android.view.KeyEvent.KEYCODE_BACK);
++        SDLActivity.onNativeKeyUp(android.view.KeyEvent.KEYCODE_BACK);
+     }
+ 
+     @Override
+@@ -202,20 +215,17 @@ public class DethraceActivity extends SDLActivity {
+     protected void onCreate(Bundle savedInstanceState) {
+         UiLanguage.set(getSharedPreferences("language",0).getString("code","en"));
+         ErrorLogs.startGame(this);
+-        File appDir = getExternalFilesDir(null);
+-        String edition=GameContent.normalize(getSharedPreferences("game",0).getString("edition",GameContent.ORIGINAL));
+-        File extDir = appDir != null ? GameContent.directory(appDir,edition) : null;
+-        String rootDir = (extDir != null) ? extDir.getAbsolutePath() : GameContent.directory(getFilesDir(),edition).getAbsolutePath();
+-
+-        File f = new File(rootDir);
+-        if (!f.exists()) {
+-            f.mkdirs();
+-        }
++        String chosen=getIntent().getStringExtra("edition");
++        String edition=GameContent.normalize(chosen!=null?chosen:getSharedPreferences("game",0).getString("edition",GameContent.ORIGINAL));
++        String rootDir = GameContent.directory(StartActivity.dataRoot(this),edition).getAbsolutePath();
++        File saves = GameContent.directory(new File(getFilesDir(),"saves"),edition);
++        saves.mkdirs();
+ 
+         Log.i(TAG, "DETHRACE_ROOT_DIR=" + rootDir);
+ 
+         try {
+             android.system.Os.setenv("DETHRACE_ROOT_DIR", rootDir, true);
++            android.system.Os.setenv("DETHRACE_SAVE_DIR", saves.getAbsolutePath(), true);
+             android.system.Os.setenv("DETHRACE_LANGUAGE", UiLanguage.normalize(
+                 getSharedPreferences("language", MODE_PRIVATE).getString("code", "en")), true);
+             android.content.SharedPreferences cheats = getSharedPreferences("cheats", MODE_PRIVATE);
+@@ -254,7 +264,7 @@ public class DethraceActivity extends SDLActivity {
+             android.widget.Toast.makeText(this,"Profiling could not start: "+e.getMessage(),android.widget.Toast.LENGTH_LONG).show();
+         }
+ 
+-        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE);
++        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+ 
+         super.onCreate(savedInstanceState);
+         gameRunning=true;
+@@ -264,16 +274,23 @@ public class DethraceActivity extends SDLActivity {
+             getWindow().getAttributes().layoutInDisplayCutoutMode =
+                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+         }
++        // Without this wish an adaptive display can stay at 60 Hz.
++        if (!"60".equals(fpsCap())) getWindow().getAttributes().preferredRefreshRate = 120f;
+ 
+         applyImmersiveMode();
+ 
+         // Overlay the touch-control hints on top of the SDL surface
++        if (mSurface != null) mSurface.setDefaultFocusHighlightEnabled(false); // else a key press tints the whole picture
+         if (mLayout != null) {
++            // A thumb on the steering controls must not start the system's back swipe.
++            mLayout.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob) -> v.setSystemGestureExclusionRects(
++                java.util.Collections.singletonList(new android.graphics.Rect(0,(b-t)*45/100,r-l,b-t))));
+             mOverlay = new TouchOverlayView(this, new TouchOverlayView.Listener() {
+                 public void input(int mask, int axis, boolean active) { nativeTouch(mask,axis,active); }
+                 public void reset() { nativeResetTouch(); }
++                public void layout(float[] parts) { nativeControls(parts); }
+             });
+-            mOverlay.setVisibility(View.GONE);
++            mOverlay.setVisibility(View.INVISIBLE); // not GONE: the game needs the layout before the race
+             FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                 ViewGroup.LayoutParams.MATCH_PARENT,
+                 ViewGroup.LayoutParams.MATCH_PARENT);
+@@ -282,7 +299,7 @@ public class DethraceActivity extends SDLActivity {
+             if (!"off".equals(monitorMode)) {
+                 mMonitor = new android.widget.TextView(this);
+                 mMonitor.setTextColor(android.graphics.Color.WHITE);
+-                mMonitor.setTextSize(13);
++                mMonitor.setTextSize(14);
+                 mMonitor.setTypeface(android.graphics.Typeface.MONOSPACE);
+                 mMonitor.setBackgroundColor(0xB0000000);
+                 mMonitor.setPadding(10, 4, 10, 4);
+@@ -290,21 +307,19 @@ public class DethraceActivity extends SDLActivity {
+                 android.widget.RelativeLayout.LayoutParams info = new android.widget.RelativeLayout.LayoutParams(
+                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                 info.addRule(android.widget.RelativeLayout.ALIGN_PARENT_TOP);
+-                info.addRule(android.widget.RelativeLayout.ALIGN_PARENT_RIGHT);
+-                int margin = (int)(8 * getResources().getDisplayMetrics().density);
+-                info.topMargin = margin; info.rightMargin = margin;
++                // The camera, map and pause buttons take the other top corner.
++                info.addRule(getSharedPreferences("controls", MODE_PRIVATE).getBoolean("mirrored", false)
++                    ? android.widget.RelativeLayout.ALIGN_PARENT_RIGHT : android.widget.RelativeLayout.ALIGN_PARENT_LEFT);
+                 mMonitor.setOnApplyWindowInsetsListener((view, insets) -> {
+-                    android.view.DisplayCutout cutout = Build.VERSION.SDK_INT >= 28 ? insets.getDisplayCutout() : null;
+                     ViewGroup.MarginLayoutParams position = (ViewGroup.MarginLayoutParams)view.getLayoutParams();
+-                    position.topMargin = margin + (cutout == null ? 0 : cutout.getSafeInsetTop());
+-                    position.rightMargin = margin + (cutout == null ? 0 : cutout.getSafeInsetRight());
++                    position.leftMargin = position.rightMargin = SafeEdge.side(this, insets);
++                    position.topMargin = SafeEdge.end(this, insets);
+                     view.setLayoutParams(position);
+                     return insets;
+                 });
+                 mLayout.addView(mMonitor, info);
+                 mMonitor.requestApplyInsets();
+             }
+-            mUiHandler.postDelayed(mPollRaceState, 500);
+         }
+     }
+ 
+@@ -341,7 +356,7 @@ public class DethraceActivity extends SDLActivity {
+                 boolean impact = nativeTakeImpact();
+                 if (racing && impact && mOverlay != null) mOverlay.impactFeedback();
+                 if (mOverlay != null) {
+-                    int target = racing && !nativeUsingGamepad() ? View.VISIBLE : View.GONE;
++                    int target = racing && !nativeUsingGamepad() ? View.VISIBLE : View.INVISIBLE;
+                     if (mOverlay.getVisibility() != target) {
+                         mOverlay.reset();
+                         mOverlay.setVisibility(target);
+@@ -351,7 +366,7 @@ public class DethraceActivity extends SDLActivity {
+                 // libmain.so not yet ready or symbol not exported
+             } catch (Throwable ignore) {
+             }
+-            mUiHandler.postDelayed(this, 100);
++            mUiHandler.postDelayed(this, 16); // the controls come with the first picture of the race
+         }
+     };
+ 
+diff --git a/android/app/src/main/java/com/dethrace/android/GameDataZip.java b/android/app/src/main/java/com/dethrace/android/GameDataZip.java
+index 8410d66..cc5af65 100644
+--- a/android/app/src/main/java/com/dethrace/android/GameDataZip.java
++++ b/android/app/src/main/java/com/dethrace/android/GameDataZip.java
+@@ -7,6 +7,8 @@ import java.util.zip.*;
+ /** Select one complete game from a ZIP or an unpacked installer, then merge its support files. */
+ public final class GameDataZip {
+     static final long MAX_BYTES = 2L * 1024 * 1024 * 1024;
++    /** Percent of the current unpacking that is done, for the first-start screen. */
++    static volatile int progress;
+     private static final int MAX_ENTRIES = 50000;
+     private GameDataZip() {}
+     public static boolean isReady(File root) {return isReady(root,GameContent.ORIGINAL);}
+@@ -121,7 +123,9 @@ public final class GameDataZip {
+             int slash=parent.lastIndexOf('/');musicRoot=slash<0?"":parent.substring(0,slash+1);
+         }
+         for(String layer:support)layers.put(layer,true);
++        int done=0;progress=0;
+         for(Map.Entry<String,Boolean> selected:layers.entrySet())for(Map.Entry<String,String> entry:files.entrySet()) {
++            progress=done++*100/(files.size()*layers.size());
+             String layer=selected.getKey();
+             String path=entry.getKey();if(!path.startsWith(layer))continue;
+             String relative=path.substring(layer.length());
+diff --git a/android/app/src/main/java/com/dethrace/android/LauncherActivity.java b/android/app/src/main/java/com/dethrace/android/LauncherActivity.java
+index b311e9c..7f25a4a 100644
+--- a/android/app/src/main/java/com/dethrace/android/LauncherActivity.java
++++ b/android/app/src/main/java/com/dethrace/android/LauncherActivity.java
+@@ -40,12 +40,13 @@ public class LauncherActivity extends Activity {
+         SharedPreferences diagnosticsPrefs=getSharedPreferences("graphics",0);
+         if(!diagnosticsPrefs.getBoolean("diagnostics_opt_in_v17",false))
+             diagnosticsPrefs.edit().putBoolean("profiling",false).putString("monitor","off").putBoolean("diagnostics_opt_in_v17",true).apply();
+-        root=getExternalFilesDir(null);
++        root=StartActivity.dataRoot(this);
+         if(saved!=null){page=saved.getString("launcher_page","Home");pendingImportEdition=saved.getString("import_edition");}
+         getWindow().setNavigationBarColor(BG);
+         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_FULLSCREEN);
+         LinearLayout shell=new LinearLayout(this); shell.setOrientation(LinearLayout.HORIZONTAL);
+         shell.setBackgroundColor(BG);
++        LinearLayout rail=new LinearLayout(this);body=new LinearLayout(this);
+         shell.setOnApplyWindowInsetsListener((v,insets)->{
+             int left=insets.getSystemWindowInsetLeft(),top=insets.getSystemWindowInsetTop();
+             int right=insets.getSystemWindowInsetRight(),bottom=insets.getSystemWindowInsetBottom();
+@@ -54,31 +55,34 @@ public class LauncherActivity extends Activity {
+                 left=Math.max(left,cutout.getSafeInsetLeft());right=Math.max(right,cutout.getSafeInsetRight());
+                 top=Math.max(top,cutout.getSafeInsetTop());bottom=Math.max(bottom,cutout.getSafeInsetBottom());
+             }
+-            v.setPadding(left,top,right,bottom);
++            v.setPadding(0,top,0,bottom);
++            // The rail reaches the edge; its text and buttons, and those of the page, do not.
++            int side=Math.max(SafeEdge.side(this,insets),Math.max(left,right));
++            rail.setPadding(side,dp(18),dp(16),dp(14));rail.getLayoutParams().width=side+dp(164);rail.requestLayout();
++            body.setPadding(dp(26),dp(20),side,dp(22));
+             return insets;
+         });
+-        LinearLayout rail=new LinearLayout(this);rail.setOrientation(LinearLayout.VERTICAL);
+-        rail.setPadding(dp(16),dp(18),dp(16),dp(14));rail.setBackgroundColor(0xff111318);
++        rail.setOrientation(LinearLayout.VERTICAL);rail.setBackgroundColor(0xff111318);
+         TextView mark=text("CARMA",25,TEXT,true); mark.setLetterSpacing(.1f);rail.addView(mark);
+-        TextView sub=text("ANDROID  /  "+BuildConfig.VERSION_NAME,10,MUTED,true);sub.setLetterSpacing(.1f);rail.addView(sub);
++        TextView sub=text("ANDROID  /  "+BuildConfig.VERSION_NAME,14,MUTED,true);rail.addView(sub);
+         nav=new LinearLayout(this);nav.setOrientation(LinearLayout.VERTICAL);
+-        LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(-1,0,1);np.topMargin=dp(18);
++        LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(-1,0,1);np.topMargin=dp(10);
+         // Scroll the navigation on compact screens and with larger system fonts.
+-        ScrollView navigationScroll=new ScrollView(this);navigationScroll.setFillViewport(false);
++        ScrollView navigationScroll=new ScrollView(this);navigationScroll.setFillViewport(false);navigationScroll.setScrollbarFadingEnabled(false);
+         navigationScroll.addView(nav);rail.addView(navigationScroll,np);
+         LinearLayout brand=new LinearLayout(this);brand.setOrientation(LinearLayout.VERTICAL);
+-        brand.setMinimumHeight(dp(56));brand.setGravity(Gravity.CENTER_VERTICAL);
++        brand.setMinimumHeight(dp(41));brand.setGravity(Gravity.CENTER_VERTICAL);
+         brand.setFocusable(true);brand.setContentDescription("Android port by AndroGaming.com. Open website.");
+         brand.setOnClickListener(v->openWebsite());
+-        TextView credit=text("ANDROID PORT BY",9,MUTED,true);credit.setLetterSpacing(.12f);brand.addView(credit);
++        TextView credit=text("ANDROID PORT BY",14,MUTED,true);brand.addView(credit);
+         ImageView logo=new ImageView(this);logo.setImageResource(R.drawable.androgaming_logo);
+         logo.setScaleType(ImageView.ScaleType.FIT_CENTER);
+         logo.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+-        brand.addView(logo,new LinearLayout.LayoutParams(-1,dp(42)));rail.addView(brand);
++        brand.addView(logo,new LinearLayout.LayoutParams(-1,dp(28)));rail.addView(brand);
+         shell.addView(rail,new LinearLayout.LayoutParams(dp(180),-1));
+         View divider=new View(this);divider.setBackgroundColor(LINE);shell.addView(divider,new LinearLayout.LayoutParams(dp(1),-1));
+         ScrollView scroll=new ScrollView(this);scroll.setFillViewport(true);
+-        body=new LinearLayout(this);body.setOrientation(LinearLayout.VERTICAL);body.setPadding(dp(26),dp(20),dp(26),dp(22));
++        body.setOrientation(LinearLayout.VERTICAL);
+         scroll.addView(body);shell.addView(scroll,new LinearLayout.LayoutParams(0,-1,1));
+         setContentView(shell);shell.requestApplyInsets();showPage(page);
+     }
+@@ -92,7 +96,7 @@ public class LauncherActivity extends Activity {
+         GradientDrawable d=new GradientDrawable();d.setColor(color);d.setCornerRadius(dp(radius));d.setStroke(dp(1),LINE);return d;
+     }
+     private Button button(String label,boolean primary){
+-        Button b=new Button(this);b.setText(t(label));b.setAllCaps(false);b.setTextSize(15);
++        Button b=new Button(this);b.setText(t(label));b.setAllCaps(false);b.setTextSize(16);
+         b.setTypeface(Typeface.DEFAULT,Typeface.BOLD);b.setGravity(Gravity.CENTER);
+         b.setTextColor(new ColorStateList(new int[][]{new int[]{-android.R.attr.state_enabled},new int[]{}},new int[]{0xff747984,TEXT}));
+         b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x44ffffff),surface(primary?RED:0xff22262e,10),null));
+@@ -104,17 +108,17 @@ public class LauncherActivity extends Activity {
+         c.setBackground(surface(PANEL,14));LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.topMargin=dp(14);c.setLayoutParams(lp);body.addView(c);return c;
+     }
+     private void heading(String title,String description){
+-        body.addView(text(title,28,TEXT,true));TextView d=text(description,13,MUTED,false);d.setPadding(0,dp(5),0,dp(3));body.addView(d);
++        body.addView(text(title,28,TEXT,true));TextView d=text(description,15,MUTED,false);d.setPadding(0,dp(5),0,dp(3));body.addView(d);
+     }
+-    private void note(LinearLayout c,String value){TextView t=text(value,12,MUTED,false);t.setPadding(0,dp(8),0,dp(2));c.addView(t);}
++    private void note(LinearLayout c,String value){TextView t=text(value,14,MUTED,false);t.setPadding(0,dp(8),0,dp(2));c.addView(t);}
+     private void showPage(String name){
+         page=name;body.removeAllViews();nav.removeAllViews();play=null;importButton=null;status=null;gameButton=null;
+         String[] pages={"Home","Graphics","Controls","Language","Cheats","Diagnostics"};
+         for(String n:pages){
+-            Button b=button(n,false);b.setTextSize(14);b.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);
++            Button b=button(n,false);b.setTextSize(16);b.setGravity(Gravity.CENTER_VERTICAL|Gravity.LEFT);
+             b.setBackground(new RippleDrawable(ColorStateList.valueOf(0x33ffffff),surface(n.equals(page)?0xff402027:0xff111318,8),null));
+             b.setTextColor(n.equals(page)?0xffff626b:MUTED);b.setOnClickListener(v->showPage(n));
+-            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(48));lp.bottomMargin=dp(6);nav.addView(b,lp);
++            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,dp(41));lp.topMargin=nav.getChildCount()==0?0:dp(3);nav.addView(b,lp); // all six fit on a 411 dp high screen
+         }
+         if("Graphics".equals(page))graphics();else if("Controls".equals(page))controls();
+         else if("Language".equals(page))language();else if("Cheats".equals(page))cheats();else if("Diagnostics".equals(page))diagnostics();else home();
+@@ -150,21 +154,21 @@ public class LauncherActivity extends Activity {
+     }
+     private String pref(String key,String fallback){return getSharedPreferences("graphics",0).getString(key,fallback);}
+     private void home(){
+-        TextView tag=text("CLASSIC CHAOS. BACK ON THE ROAD.",10,RED,true);tag.setLetterSpacing(.12f);body.addView(tag);
++        TextView tag=text("CLASSIC CHAOS. BACK ON THE ROAD.",14,RED,true);body.addView(tag);
+         TextView title=text("CARMAGEDDON",34,TEXT,true);title.setTypeface(Typeface.create("sans-serif-condensed",Typeface.BOLD));
+         title.setPadding(0,dp(8),0,0);body.addView(title);
+-        body.addView(text("Your next race starts here.",14,MUTED,false));
++        body.addView(text("Your next race starts here.",15,MUTED,false));
+         LinearLayout launch=card();
+         gameButton=button("",false);gameButton.setOnClickListener(v->chooseGame());launch.addView(gameButton);
+-        status=text("",14,TEXT,true);launch.addView(status);
++        status=text("",16,TEXT,true);launch.addView(status);
+         String cap=pref("fps_cap","60");String quality=pref("quality","standard");String distance=pref("distance","original");
+         String aspectPref=DethraceActivity.aspectPreference(this);
+         String aspect="fill".equals(aspectPref)?t("Full screen"):"wide".equals(aspectPref)?"16:9":"4:3";
+         note(launch,aspect+"  •  "+t(capitalize(quality))+"  •  "+t("Draw distance")+": "+t(capitalize(distance))+"  •  "+("0".equals(cap)?t("Uncapped"):cap+" FPS"));
+-        play=button("PLAY  ›",true);play.setTextSize(20);play.setOnClickListener(v->startActivity(new Intent(this,DethraceActivity.class)));launch.addView(play);
++        play=button("PLAY  ›",true);play.setTextSize(20);play.setOnClickListener(v->startActivity(new Intent(this,StartActivity.class)));launch.addView(play);
+         importButton=button("Import game ZIP or GOG installer",false);importButton.setOnClickListener(v->pickData());launch.addView(importButton);
+-        note(launch,"Choose Carmageddon or Splat Pack, then select your game ZIP or supported GOG offline installer EXE. DATA, MUSIC and matching support files are found automatically. Game content is not included.");
+-        TextView about=text("Powered by Dethrace  •  Version "+BuildConfig.VERSION_NAME,11,MUTED,false);about.setPadding(0,dp(15),0,0);body.addView(about);
++        if(!StartActivity.isPacked(this,GameContent.ORIGINAL)&&!StartActivity.isPacked(this,GameContent.SPLAT))note(launch,"Choose Carmageddon or Splat Pack, then select your game ZIP or supported GOG offline installer EXE. DATA, MUSIC and matching support files are found automatically. Game content is not included.");
++        TextView about=text("MattFor Edition v"+BuildConfig.VERSION_NAME+"  •  Based on Carmageddon Android Port 0.9.7 by AndroGaming.com  •  Powered by Dethrace",14,MUTED,false);about.setPadding(0,dp(15),0,0);body.addView(about);
+         update();
+     }
+     private String selectedGame(){return GameContent.normalize(getSharedPreferences("game",0).getString("edition",GameContent.ORIGINAL));}
+@@ -176,7 +180,7 @@ public class LauncherActivity extends Activity {
+     private void chooseGame(){
+         if(!canChangeGame())return;
+         String[] ids={GameContent.ORIGINAL,GameContent.SPLAT};String[] labels=new String[2];
+-        for(int i=0;i<2;i++)labels[i]=GameContent.label(ids[i])+(root!=null&&GameDataZip.isReady(GameContent.directory(root,ids[i]),ids[i])?" — Installed":" — Import needed");
++        for(int i=0;i<2;i++)labels[i]=GameContent.label(ids[i])+(root!=null&&(StartActivity.isPacked(this,ids[i])||GameDataZip.isReady(GameContent.directory(root,ids[i]),ids[i]))?" — Installed":" — Import needed");
+         new AlertDialog.Builder(this).setTitle(t("Choose game")).setSingleChoiceItems(UiLanguage.labels(labels),GameContent.SPLAT.equals(selectedGame())?1:0,(dialog,index)->{
+             getSharedPreferences("game",0).edit().putString("edition",ids[index]).apply();dialog.dismiss();update();
+         }).setNegativeButton(t("Cancel"),null).show();
+@@ -223,7 +227,7 @@ public class LauncherActivity extends Activity {
+         for(int i=0;i<InputTuning.KEYS.length;i++){
+             final int index=i;
+             int value=InputTuning.clamp(i,prefs.getInt(InputTuning.KEYS[i],InputTuning.DEFAULTS[i]));
+-            TextView label=new TextView(this);label.setTextColor(TEXT);label.setTextSize(14);
++            TextView label=new TextView(this);label.setTextColor(TEXT);label.setTextSize(16);
+             label.setText(t(InputTuning.LABELS[i])+": "+value+InputTuning.unit(i));c.addView(label);
+             SeekBar slider=new SeekBar(this);slider.setMax(InputTuning.MAX[i]-InputTuning.MIN[i]);slider.setProgress(value-InputTuning.MIN[i]);
+             slider.setContentDescription(t(InputTuning.LABELS[i]));
+@@ -251,7 +255,7 @@ public class LauncherActivity extends Activity {
+             SharedPreferences prefs=getSharedPreferences("controller",0);
+             String current=prefs.getString("bind_"+i,ControllerBindings.DEFAULTS[i]);
+             int selected=0;for(int n=0;n<ControllerBindings.VALUES.length;n++)if(ControllerBindings.VALUES[n].equals(current))selected=n;
+-            Button row=button(ControllerBindings.ACTIONS[i]+"\n"+ControllerBindings.LABELS[selected]+"  ›",false);row.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);row.setTextSize(14);
++            Button row=button(ControllerBindings.ACTIONS[i]+"\n"+ControllerBindings.LABELS[selected]+"  ›",false);row.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);row.setTextSize(16);
+             row.setOnClickListener(v->{
+                 String now=prefs.getString("bind_"+action,ControllerBindings.DEFAULTS[action]);int checked=0;
+                 for(int n=0;n<ControllerBindings.VALUES.length;n++)if(ControllerBindings.VALUES[n].equals(now))checked=n;
+@@ -273,7 +277,7 @@ public class LauncherActivity extends Activity {
+         Button export=button("Export diagnostics ZIP  ↑",false);export.setOnClickListener(v->exportDiagnostics());c.addView(export);
+         note(c,"Includes the latest 12 sessions, graphics settings and battery/thermal readings. No game data. Nothing is uploaded automatically.");
+         LinearLayout errors=card();
+-        Switch errorSwitch=new Switch(this);errorSwitch.setText(t("Record error logs"));errorSwitch.setTextColor(TEXT);errorSwitch.setTextSize(14);errorSwitch.setMinHeight(dp(52));
++        Switch errorSwitch=new Switch(this);errorSwitch.setText(t("Record error logs"));errorSwitch.setTextColor(TEXT);errorSwitch.setTextSize(16);errorSwitch.setMinHeight(dp(52));
+         errorSwitch.setChecked(getSharedPreferences("diagnostics",0).getBoolean("error_logging",false));
+         errorSwitch.setOnCheckedChangeListener((button,checked)->ErrorLogs.setEnabled(this,checked));errors.addView(errorSwitch);
+         note(errors,"Off by default. Enable before Play. After an unexpected exit, return here and export the error ZIP. Recording is separate from performance diagnostics.");
+@@ -285,7 +289,7 @@ public class LauncherActivity extends Activity {
+         String current=bool?String.valueOf(prefs.getBoolean(key,false)):prefs.getString(key,values[0]);
+         int selected=0;for(int i=0;i<values.length;i++)if(values[i].equals(current))selected=i;
+         final int initial=selected;
+-        Button row=button(title+"\n"+labels[selected]+"  ›",false);row.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);row.setTextSize(14);
++        Button row=button(title+"\n"+labels[selected]+"  ›",false);row.setGravity(Gravity.LEFT|Gravity.CENTER_VERTICAL);row.setTextSize(16);
+         row.setOnClickListener(v->{
+             String now=bool?String.valueOf(prefs.getBoolean(key,false)):prefs.getString(key,values[0]);
+             int checked=initial;for(int i=0;i<values.length;i++)if(values[i].equals(now))checked=i;
+@@ -296,7 +300,7 @@ public class LauncherActivity extends Activity {
+         });c.addView(row);
+     }
+     private void toggle(LinearLayout c,String title,String store,String key,boolean fallback){
+-        Switch v=new Switch(this);v.setText(t(title));v.setTextColor(TEXT);v.setTextSize(14);v.setPadding(0,dp(12),0,dp(12));v.setMinHeight(dp(52));
++        Switch v=new Switch(this);v.setText(t(title));v.setTextColor(TEXT);v.setTextSize(16);v.setPadding(0,dp(12),0,dp(12));v.setMinHeight(dp(52));
+         v.setChecked(getSharedPreferences(store,0).getBoolean(key,fallback));v.setOnCheckedChangeListener((button,checked)->getSharedPreferences(store,0).edit().putBoolean(key,checked).apply());c.addView(v);
+     }
+     private void pickData(){
+@@ -321,7 +325,7 @@ public class LauncherActivity extends Activity {
+     private void update(){
+         if(play==null||importButton==null||status==null)return;
+         String edition=selectedGame();
+-        boolean ready=root!=null&&GameDataZip.isReady(GameContent.directory(root,edition),edition);
++        boolean ready=root!=null&&(StartActivity.isPacked(this,edition)||GameDataZip.isReady(GameContent.directory(root,edition),edition));
+         if(gameButton!=null){gameButton.setText("Game: "+GameContent.label(edition)+"  ›");gameButton.setEnabled(!busy);}
+         play.setText("PLAY "+GameContent.label(edition).toUpperCase(java.util.Locale.ROOT)+"  ›");
+         importButton.setText("Import "+GameContent.label(edition)+" ZIP or GOG installer");
+diff --git a/android/app/src/main/java/com/dethrace/android/SafeEdge.java b/android/app/src/main/java/com/dethrace/android/SafeEdge.java
+new file mode 100644
+index 0000000..c63d238
+--- /dev/null
++++ b/android/app/src/main/java/com/dethrace/android/SafeEdge.java
+@@ -0,0 +1,20 @@
++package com.dethrace.android;
++
++import android.content.Context;
++import android.view.DisplayCutout;
++import android.view.WindowInsets;
++
++/** Nothing to touch or read sits closer to the screen edge. Opposite edges are alike: the phone can be turned. */
++final class SafeEdge {
++    private SafeEdge() {}
++    static int side(Context c, WindowInsets insets) {
++        DisplayCutout cutout = insets == null ? null : insets.getDisplayCutout();
++        int hole = cutout == null ? 0 : Math.max(cutout.getSafeInsetLeft(), cutout.getSafeInsetRight());
++        return Math.max(hole, Math.round(44 * c.getResources().getDisplayMetrics().density));
++    }
++    static int end(Context c, WindowInsets insets) {
++        DisplayCutout cutout = insets == null ? null : insets.getDisplayCutout();
++        int hole = cutout == null ? 0 : Math.max(cutout.getSafeInsetTop(), cutout.getSafeInsetBottom());
++        return Math.max(hole, Math.round(14 * c.getResources().getDisplayMetrics().density));
++    }
++}
+diff --git a/android/app/src/main/java/com/dethrace/android/StartActivity.java b/android/app/src/main/java/com/dethrace/android/StartActivity.java
+new file mode 100644
+index 0000000..b398df6
+--- /dev/null
++++ b/android/app/src/main/java/com/dethrace/android/StartActivity.java
+@@ -0,0 +1,82 @@
++package com.dethrace.android;
++
++import android.app.Activity;
++import android.app.AlertDialog;
++import android.content.Context;
++import android.content.Intent;
++import android.graphics.Color;
++import android.os.Bundle;
++import android.view.Gravity;
++import android.view.View;
++import android.view.WindowManager;
++import android.widget.TextView;
++import android.widget.Toast;
++import java.io.File;
++import java.io.IOException;
++import java.io.InputStream;
++
++/** The app icon: unpacks the packed game data on the first start, then opens the game. */
++public final class StartActivity extends Activity {
++    static final String EDITION="edition";
++    private TextView message;
++    private String edition;
++    private volatile String failure;
++    private volatile boolean done;
++
++    static String selected(Context c){return GameContent.normalize(c.getSharedPreferences("game",0).getString("edition",GameContent.ORIGINAL));}
++    private static String asset(String edition){return "carmageddon-"+(GameContent.SPLAT.equals(edition)?"splatpack":"original")+"-data.zip";}
++    static boolean isPacked(Context c,String edition){
++        try(InputStream in=c.getAssets().open(asset(edition))){return true;}catch(IOException e){return false;}
++    }
++    /** Top level of the app folder: the save kit can only skip and keep a folder there (port.saves.skip). */
++    static File dataRoot(Context c){return c.getDir("game",0);}
++    private boolean isReady(){return GameDataZip.isReady(GameContent.directory(dataRoot(this),edition),edition);}
++
++    @Override protected void onCreate(Bundle saved){
++        super.onCreate(saved);
++        UiLanguage.set(getSharedPreferences("language",0).getString("code","en"));
++        String wanted=getIntent().getStringExtra(EDITION);
++        edition=wanted!=null?GameContent.normalize(wanted):selected(this);
++        if(DethraceActivity.isGameRunning()){
++            if(wanted!=null)Toast.makeText(this,UiLanguage.text("Exit the current game before switching or importing game data."),Toast.LENGTH_LONG).show();
++            open(DethraceActivity.class);return;
++        }
++        if(isReady()){open(DethraceActivity.class);return;}
++        if(!isPacked(this,edition)){open(LauncherActivity.class);return;}
++        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
++        message=new TextView(this);message.setTextColor(Color.WHITE);message.setTextSize(18);message.setGravity(Gravity.CENTER);
++        setContentView(message);
++        new Thread(this::install,"game-data-install").start();
++        showProgress();
++    }
++    private void install(){
++        try{
++            File root=dataRoot(this);
++            // A second start waits here for the first one, then finds the data ready.
++            synchronized(StartActivity.class){
++                if(!isReady()){
++                    GameContent.directory(root,edition).delete(); // succeeds only for an empty folder
++                    try(InputStream in=getAssets().open(asset(edition))){GameContent.install(in,root,edition);}
++                }
++            }
++        }catch(IOException|RuntimeException e){failure=String.valueOf(e.getMessage());}
++        done=true;
++    }
++    private void showProgress(){
++        if(isFinishing()||isDestroyed())return;
++        if(!done){
++            message.setText(GameContent.label(edition)+"\n"+GameDataZip.progress+" %");
++            message.postDelayed(this::showProgress,100);
++        }else if(failure==null)open(DethraceActivity.class);
++        else new AlertDialog.Builder(this).setTitle(GameContent.label(edition)).setMessage(failure)
++            .setPositiveButton(UiLanguage.text("OK"),null).setOnDismissListener(d->finish()).show();
++    }
++    private void open(Class<?> target){
++        startActivity(new Intent(this,target).putExtra(EDITION,edition));
++        finish();overridePendingTransition(0,0);
++    }
++    @Override public void onWindowFocusChanged(boolean focused){
++        super.onWindowFocusChanged(focused);
++        if(focused)getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_FULLSCREEN);
++    }
++}
+diff --git a/android/app/src/main/java/com/dethrace/android/TouchOverlayView.java b/android/app/src/main/java/com/dethrace/android/TouchOverlayView.java
+index 3294a46..d9993e2 100644
+--- a/android/app/src/main/java/com/dethrace/android/TouchOverlayView.java
++++ b/android/app/src/main/java/com/dethrace/android/TouchOverlayView.java
+@@ -17,6 +17,8 @@ public class TouchOverlayView extends View {
+     public interface Listener {
+         void input(int mask, int steering, boolean active);
+         void reset();
++        /** Left, top, right and bottom of each control, as parts of the view. */
++        default void layout(float[] parts) {}
+     }
+     private final Listener listener;
+     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+@@ -36,6 +38,7 @@ public class TouchOverlayView extends View {
+     private final float[] customX = new float[9], customY = new float[9];
+     private int dragged = -1, dragPointer = -1;
+     private float dragX, dragY, beforeX, beforeY;
++    private float side, end; // free space at the left and right edges, and above and below
+     private String editMessage = "Drag any control";
+ 
+     public void setEditing(boolean value) { editing = value; reset(); }
+@@ -71,7 +74,7 @@ public class TouchOverlayView extends View {
+     }
+     private void center(RectF r,float x,float y,int w,int h) {
+         float rw=r.width(), rh=r.height();
+-        x=Math.max(rw/2,Math.min(w-rw/2,x)); y=Math.max(rh/2,Math.min(h-rh/2,y));
++        x=Math.max(side+rw/2,Math.min(w-side-rw/2,x)); y=Math.max(end+rh/2,Math.min(h-end-rh/2,y));
+         r.set(x-rw/2,y-rh/2,x+rw/2,y+rh/2);
+     }
+ 
+@@ -90,30 +93,51 @@ public class TouchOverlayView extends View {
+         setFocusable(false);
+         for (int i = 0; i < buttons.length; i++) buttons[i] = new RectF();
+     }
++    /** Only a layout pass tells the system which parts of a window over a SurfaceView to show; INVISIBLE to VISIBLE asks for none. */
++    @Override public void setVisibility(int value) {
++        if (value != getVisibility()) requestLayout();
++        super.setVisibility(value);
++    }
+     @Override protected void onSizeChanged(int w, int h, int oldw, int oldh) {
+         reset();
+         layoutControls(w,h);
+     }
++    @Override public android.view.WindowInsets onApplyWindowInsets(android.view.WindowInsets insets) {
++        layoutControls(getWidth(),getHeight()); invalidate();
++        return super.onApplyWindowInsets(insets);
++    }
+     private void layoutControls(int w,int h) {
+         if (w<=0 || h<=0) return;
+-        float m = h * .04f, b = h * .19f * controlScale, gap = h * .025f * controlScale, bottom = h - m;
+-        steer.set(m, bottom - b * 1.1f, m + b * 2.1f, bottom);
+-        buttons[0].set(w - m - b, bottom - b * 1.35f, w - m, bottom);
+-        buttons[1].set(w - m - 2*b - gap, bottom - b * 1.1f, w - m - b - gap, bottom);
++        float scale = Math.min(1f, w/(float)Math.max(1,getRootView().getWidth())); // the editor shows a smaller copy
++        side = Math.max(h*.04f, scale*SafeEdge.side(getContext(),getRootWindowInsets()));
++        end = Math.max(h*.04f, scale*SafeEdge.end(getContext(),getRootWindowInsets()));
++        float b = h * .19f * controlScale, gap = h * .025f * controlScale, bottom = h - end;
++        steer.set(side, bottom - b * 1.1f, side + b * 2.1f, bottom);
++        buttons[0].set(w - side - b, bottom - b * 1.35f, w - side, bottom);
++        buttons[1].set(w - side - 2*b - gap, bottom - b * 1.1f, w - side - b - gap, bottom);
+         buttons[2].set(buttons[1].left, buttons[1].top - gap - b * .65f, buttons[1].right, buttons[1].top - gap);
+         float small = b * .85f;
+-        buttons[3].set(m, steer.top - gap - small * .7f, m + b, steer.top - gap);
+-        buttons[4].set(m + b + gap, buttons[3].top, steer.right, buttons[3].bottom);
++        buttons[3].set(side, steer.top - gap - small * .7f, side + b, steer.top - gap);
++        buttons[4].set(side + b + gap, buttons[3].top, steer.right, buttons[3].bottom);
+         for (int i = 5; i < 8; i++) {
+-            float right = w - m - (7 - i) * (small + gap);
+-            buttons[i].set(right - small, m, right, m + small * .7f);
++            float right = w - side - (7 - i) * (small + gap);
++            buttons[i].set(right - small, end, right, end + small * .7f);
+         }
+         for (int i=0;i<9;i++) {
+             RectF r=rect(i);
+             if (mirrored) r.set(w-r.right,r.top,w-r.left,r.bottom);
+             if (customX[i]>=0 && customY[i]>=0) center(r,customX[i]*w,customY[i]*h,w,h);
+         }
++        float[] parts = new float[36];
++        for (int i=0;i<9;i++) {
++            RectF r=rect(i);
++            parts[4*i]=r.left/w; parts[4*i+1]=r.top/h; parts[4*i+2]=r.right/w; parts[4*i+3]=r.bottom/h;
++        }
++        listener.layout(parts);
+     }
++    /** A thumb in the free space at an edge touches the control beside it. */
++    private float inX(float x) { return Math.max(side, Math.min(getWidth()-side-1, x)); }
++    private float inY(float y) { return Math.max(end, Math.min(getHeight()-end-1, y)); }
+     private int hit(float x, float y) {
+         for (int i = 0; i < buttons.length; i++) if (buttons[i].contains(x,y)) return i;
+         return -1;
+@@ -198,15 +222,15 @@ public class TouchOverlayView extends View {
+         switch (event.getActionMasked()) {
+             case MotionEvent.ACTION_DOWN:
+             case MotionEvent.ACTION_POINTER_DOWN:
+-                if (steeringPointer < 0 && steer.contains(event.getX(index), event.getY(index))) {
++                if (steeringPointer < 0 && steer.contains(inX(event.getX(index)), inY(event.getY(index)))) {
+                     steeringPointer = id; updateAxis(event.getX(index)); feedback(false);
+-                } else setPointer(id, hit(event.getX(index), event.getY(index)));
++                } else setPointer(id, hit(inX(event.getX(index)), inY(event.getY(index))));
+                 break;
+             case MotionEvent.ACTION_MOVE:
+                 for (int i = 0; i < event.getPointerCount(); i++) {
+                     int pointer = event.getPointerId(i);
+                     if (pointer == steeringPointer) updateAxis(event.getX(i));
+-                    else setPointer(pointer, hit(event.getX(i), event.getY(i)));
++                    else setPointer(pointer, hit(inX(event.getX(i)), inY(event.getY(i))));
+                 }
+                 break;
+             case MotionEvent.ACTION_UP:
+diff --git a/android/app/src/main/res/mipmap-anydpi/icon.xml b/android/app/src/main/res/mipmap-anydpi/icon.xml
+new file mode 100644
+index 0000000..0e5c55b
+--- /dev/null
++++ b/android/app/src/main/res/mipmap-anydpi/icon.xml
+@@ -0,0 +1,7 @@
++<?xml version="1.0" encoding="utf-8"?>
++<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
++    <background android:drawable="@android:color/black" />
++    <foreground>
++        <inset android:drawable="@drawable/carmageddon_icon" android:inset="15%" />
++    </foreground>
++</adaptive-icon>
+diff --git a/android/app/src/main/res/values/strings.xml b/android/app/src/main/res/values/strings.xml
+index 9d6613b..56d6996 100644
+--- a/android/app/src/main/res/values/strings.xml
++++ b/android/app/src/main/res/values/strings.xml
+@@ -1,3 +1,5 @@
+ <resources>
+-    <string name="app_name">Carmageddon Android Port</string>
++    <string name="app_name">Carmageddon</string>
++    <string name="settings">Settings</string>
++    <string name="splat_pack">Splat Pack</string>
+ </resources>
+diff --git a/android/app/src/main/res/values/styles.xml b/android/app/src/main/res/values/styles.xml
+index e269f77..85f94dc 100644
+--- a/android/app/src/main/res/values/styles.xml
++++ b/android/app/src/main/res/values/styles.xml
+@@ -4,6 +4,11 @@
+     <style name="AppTheme" parent="android:Theme.NoTitleBar.Fullscreen">
+         <!-- Customize your theme here. -->
+     </style>
++    <style name="StartTheme" parent="android:style/Theme.Material.NoActionBar">
++        <item name="android:windowFullscreen">true</item>
++        <item name="android:windowBackground">@android:color/black</item>
++        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
++    </style>
+     <style name="LauncherTheme" parent="android:style/Theme.Material.NoActionBar">
+         <item name="android:fontFamily">sans</item>
+         <item name="android:windowFullscreen">true</item>
+diff --git a/android/app/src/main/res/xml/shortcuts.xml b/android/app/src/main/res/xml/shortcuts.xml
+new file mode 100644
+index 0000000..8e04952
+--- /dev/null
++++ b/android/app/src/main/res/xml/shortcuts.xml
+@@ -0,0 +1,19 @@
++<?xml version="1.0" encoding="utf-8"?>
++<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
++    <shortcut android:shortcutId="settings" android:enabled="true"
++        android:icon="@mipmap/icon"
++        android:shortcutShortLabel="@string/settings">
++        <intent android:action="android.intent.action.VIEW"
++            android:targetPackage="com.dethrace.carmageddon"
++            android:targetClass="com.dethrace.android.LauncherActivity" />
++    </shortcut>
++    <shortcut android:shortcutId="splat" android:enabled="true"
++        android:icon="@mipmap/icon"
++        android:shortcutShortLabel="@string/splat_pack">
++        <intent android:action="android.intent.action.VIEW"
++            android:targetPackage="com.dethrace.carmageddon"
++            android:targetClass="com.dethrace.android.StartActivity">
++            <extra android:name="edition" android:value="splat" />
++        </intent>
++    </shortcut>
++</shortcuts>
+diff --git a/src/BRSRC13/CORE/PIXELMAP/pmdsptch.c b/src/BRSRC13/CORE/PIXELMAP/pmdsptch.c
+index c789a50..8a4d932 100644
+--- a/src/BRSRC13/CORE/PIXELMAP/pmdsptch.c
++++ b/src/BRSRC13/CORE/PIXELMAP/pmdsptch.c
+@@ -6,6 +6,7 @@
+ #include "CORE/PIXELMAP/gencopy.h"
+ #include "CORE/PIXELMAP/pmmem.h"
+ #include "CORE/STD/brstdlib.h"
++#include "CORE/V1DB/prepmap.h"
+ #include "harness/hooks.h"
+ #include "harness/trace.h"
+ #include <stdarg.h>
+@@ -33,6 +34,7 @@ br_pixelmap* BrPixelmapAllocateSub(br_pixelmap* src, br_int_32 x, br_int_32 y, b
+ void BrPixelmapFree(br_pixelmap* src) {
+     LOG_TRACE10("(%p)", src);
+ 
++    BrBufferClear(src); // added by dethrace: not every caller removes the map first
+     CheckDispatch((br_device_pixelmap*)src);
+     if (BrDevLastBeginQuery() == src) {
+         BrDevLastBeginSet(NULL);
+diff --git a/src/BRSRC13/CORE/V1DB/matsupt.c b/src/BRSRC13/CORE/V1DB/matsupt.c
+index 18282d5..59317dc 100644
+--- a/src/BRSRC13/CORE/V1DB/matsupt.c
++++ b/src/BRSRC13/CORE/V1DB/matsupt.c
+@@ -3,6 +3,7 @@
+ #include "CORE/V1DB/dbsetup.h"
+ #include "harness/trace.h"
+ #include <stddef.h>
++#include <stdlib.h>
+ #include <string.h>
+ 
+ // IDA: br_material* __cdecl BrMaterialAllocate(char *name)
+@@ -24,5 +25,6 @@ br_material* BrMaterialAllocate(char* name) {
+ // IDA: void __cdecl BrMaterialFree(br_material *m)
+ void BrMaterialFree(br_material* m) {
+     LOG_TRACE("(%p)", m);
++    free(m->stored); // added by dethrace: made by the renderer in BrMaterialUpdate
+     BrResFree(m);
+ }
+diff --git a/src/BRSRC13/CORE/V1DB/prepmap.c b/src/BRSRC13/CORE/V1DB/prepmap.c
+index 483cbb6..9019135 100644
+--- a/src/BRSRC13/CORE/V1DB/prepmap.c
++++ b/src/BRSRC13/CORE/V1DB/prepmap.c
+@@ -24,10 +24,6 @@ void BrBufferUpdate(br_pixelmap* pm, br_token use, br_uint_16 flags) {
+ void BrBufferClear(br_pixelmap* pm) {
+     LOG_TRACE("(%p)", pm);
+ 
+-    STUB_ONCE();
+-    return;
+-
+-    // FIXME: use a proper br_buffer_storage object with br_buffer_stored_dispatch dispatch table
+     if (pm->stored != NULL) {
+         (*(br_object_dispatch**)pm->stored)->_free(pm->stored);
+         pm->stored = NULL;
+diff --git a/src/DETHRACE/android_input.h b/src/DETHRACE/android_input.h
+index 474d9c3..a691992 100644
+--- a/src/DETHRACE/android_input.h
++++ b/src/DETHRACE/android_input.h
+@@ -3,6 +3,7 @@
+ #ifdef __ANDROID__
+ void DRAndroidUpdateTouch(void);
+ void DRAndroidGamepadActivity(unsigned timestamp);
++void DRAndroidGamepadGone(void);
+ int DRAndroidTouchKey(int key);
+ int DRAndroidSteering(void);
+ void DRAndroidInitControlTuning(void);
+@@ -20,5 +21,8 @@ void DRAndroidImpact(int collision, float speed);
+ void DRAndroidStartText(const char* text, int max_length);
+ int DRAndroidPollText(int slot);
+ void DRAndroidCloseText(void);
++#define DR_ANDROID_CONTROLS 9
++int DRAndroidControls(int canvas[][4]);
++void DRAndroidToCanvas(const float part[4], int canvas[4]);
+ #endif
+ #endif
+diff --git a/src/DETHRACE/android_jni.c b/src/DETHRACE/android_jni.c
+index afb3d74..eee8a40 100644
+--- a/src/DETHRACE/android_jni.c
++++ b/src/DETHRACE/android_jni.c
+@@ -19,6 +19,7 @@ void DRAndroidGamepadActivity(unsigned timestamp) {
+     /* Reject queued controller events older than the most recent screen tap. */
+     if (!touch || (Sint32)(timestamp-touch)>0) SDL_AtomicSet(&using_gamepad,1);
+ }
++void DRAndroidGamepadGone(void) { SDL_AtomicSet(&using_gamepad,0); }
+ JNIEXPORT jboolean JNICALL
+ Java_com_dethrace_android_DethraceActivity_nativeUsingGamepad(JNIEnv* env,jobject obj) {
+     return SDL_AtomicGet(&using_gamepad)!=0;
+@@ -255,6 +256,29 @@ int DRAndroidPollText(int slot) {
+     }
+     return result;
+ }
++static SDL_SpinLock controls_lock;
++static float control_parts[DR_ANDROID_CONTROLS][4];
++static int control_count;
++JNIEXPORT void JNICALL
++Java_com_dethrace_android_DethraceActivity_nativeControls(JNIEnv* env, jobject obj, jfloatArray parts) {
++    float copy[DR_ANDROID_CONTROLS][4];
++    if ((*env)->GetArrayLength(env, parts) != DR_ANDROID_CONTROLS * 4) return;
++    (*env)->GetFloatArrayRegion(env, parts, 0, DR_ANDROID_CONTROLS * 4, copy[0]);
++    SDL_AtomicLock(&controls_lock);
++    memcpy(control_parts, copy, sizeof(copy));
++    control_count = DR_ANDROID_CONTROLS;
++    SDL_AtomicUnlock(&controls_lock);
++}
++/* The touch controls in canvas pixels; 0 before the first layout and while a gamepad hides them. */
++int DRAndroidControls(int canvas[][4]) {
++    float copy[DR_ANDROID_CONTROLS][4];
++    SDL_AtomicLock(&controls_lock);
++    int count = SDL_AtomicGet(&using_gamepad) ? 0 : control_count;
++    memcpy(copy, control_parts, sizeof(copy));
++    SDL_AtomicUnlock(&controls_lock);
++    for (int i = 0; i < count; i++) DRAndroidToCanvas(copy[i], canvas[i]);
++    return count;
++}
+ void DRAndroidCloseText(void) {
+     SDL_AtomicLock(&text_lock);
+     ++text_session; text_pending = 0;
+diff --git a/src/DETHRACE/common/car.c b/src/DETHRACE/common/car.c
+index 4665c42..fd0a258 100644
+--- a/src/DETHRACE/common/car.c
++++ b/src/DETHRACE/common/car.c
+@@ -782,7 +782,8 @@ void ControlOurCar(tU32 pTime_difference) {
+             }
+         } else {
+             ts = pTime_difference * (car->damage_units[eDamage_steering].damage_level - 40) * 0.0045f;
+-            if (PercentageChance(ts) && fabsf(car->velocity_car_space.v[2]) > 0.0001f) {
++            // PercentageChance() rounds down: at 120 fps this damage effect would almost never come
++            if (FRandomBetween(0.f, 100.f) < ts && fabsf(car->velocity_car_space.v[2]) > 0.0001f) {
+                 if (car->keys.left || car->keys.right) {
+                     car->false_key_left = !car->keys.left;
+                     car->false_key_right = !car->keys.right;
+@@ -806,7 +807,7 @@ void ControlOurCar(tU32 pTime_difference) {
+             }
+         } else {
+             ts = pTime_difference * (car->damage_units[eDamage_transmission].damage_level - 40) * 0.006;
+-            if (PercentageChance(ts) != 0) {
++            if (FRandomBetween(0.f, 100.f) < ts) {
+                 ts = 10 * (5 * car->damage_units[eDamage_transmission].damage_level - 200);
+                 car->end_trans_damage_effect = FRandomBetween(0.f, ts) + time;
+             }
+@@ -1163,7 +1164,7 @@ void ApplyPhysicsToCars(tU32 last_frame_time, tU32 pTime_difference) {
+             old_num_cars = gNum_cars_and_non_cars;
+             CrashCarsTogether(gDt);
+         } while (old_num_cars < gNum_cars_and_non_cars);
+-        gMechanics_time_sync -= harness_game_config.physics_step_time;
++        gMechanics_time_sync -= (tU32)harness_game_config.physics_step_time; // negative float to unsigned gives 0 on arm64
+         gLast_mechanics_time += harness_game_config.physics_step_time;
+     }
+     gMechanics_time_sync = 1;
+diff --git a/src/DETHRACE/common/controls.c b/src/DETHRACE/common/controls.c
+index 768577e..aa2a67b 100644
+--- a/src/DETHRACE/common/controls.c
++++ b/src/DETHRACE/common/controls.c
+@@ -1370,7 +1370,7 @@ void RecoverCar(void) {
+ // IDA: void __cdecl CheckMapRenderMove()
+ void CheckMapRenderMove(void) {
+     int shift_down;
+-    int amount;
++    float amount; // an int is always 0 above 100 fps
+     float old_x;
+     float old_y;
+     LOG_TRACE("()");
+diff --git a/src/DETHRACE/common/displays.c b/src/DETHRACE/common/displays.c
+index 5cac588..3184576 100644
+--- a/src/DETHRACE/common/displays.c
++++ b/src/DETHRACE/common/displays.c
+@@ -14,6 +14,10 @@
+ #include "netgame.h"
+ #include "pd/sys.h"
+ #include "utility.h"
++#ifdef __ANDROID__
++#include "../../harness/platforms/screen_layout.h"
++#include "../android_input.h"
++#endif
+ #include <stdlib.h>
+ 
+ int gLast_fancy_index;
+@@ -24,6 +28,11 @@ br_font* gBR_fonts[4];
+ tQueued_headup gQueued_headups[4];
+ int gOld_times[10];
+ int gLast_fancy_headup;
++int gHud_lift;    /* rows that the instruments of the outside view stand higher, off the screen edge */
++int gHeadup_drop; /* rows that the counters are drawn lower; those of the dashboard stay */
++int gPowerup_move; /* columns that the powerup icons stand off the touch controls */
++static int gTacho_move, gDamage_move; /* columns that the instruments of the outside view stand off the touch controls */
++static int gPS_drop;                  /* rows that the A, P and O bars stand below a touch control */
+ tU32 gLast_time_earn_time;
+ tU32 gLast_centre_headup;
+ tU32 gLast_fancy_time;
+@@ -284,6 +293,67 @@ void DimRectangle(br_pixelmap* pPixelmap, int pLeft, int pTop, int pRight, int p
+     }
+ }
+ 
++#ifdef __ANDROID__
++static void Cover(int pBox[4], int pLeft, int pTop, int pRight, int pBottom) {
++    pBox[0] = MIN(pBox[0], pLeft);
++    pBox[1] = MIN(pBox[1], pTop);
++    pBox[2] = MAX(pBox[2], pRight);
++    pBox[3] = MAX(pBox[3], pBottom);
++}
++
++// Added: finds places that touch no touch control. The HUD starts at pHud_x, pHud_y of the canvas.
++void PlaceInstruments(int pHud_x, int pHud_y) {
++    int taken[DR_ANDROID_CONTROLS + 1][4];
++    int tacho[4] = { 640, 480, 0, 0 };
++    int damage[4] = { 640, 480, 0, 0 };
++    int gap = 7; /* 20 pixels on a 1440 rows high screen */
++    int count = DRAndroidControls(taken);
++    tCar_spec* car = &gProgram_state.current_car;
++    br_pixelmap* image = car->tacho_image[0];
++
++    gTacho_move = gDamage_move = 0;
++    for (int i = 0; i < count; i++) {
++        for (int j = 0; j < 4; j++) {
++            taken[i][j] -= j & 1 ? pHud_y : pHud_x;
++        }
++    }
++    int bars[4] = { gCurrent_graf_data->ps_dim_left, gCurrent_graf_data->armour_headup_y[gProgram_state.cockpit_on] + gHeadup_drop,
++        gCurrent_graf_data->ps_dim_right, gCurrent_graf_data->offense_headup_y[gProgram_state.cockpit_on] + gCurrent_graf_data->ps_dim_height + gHeadup_drop };
++    gPS_drop = DRClearMove(bars, taken, count, 1, gap, bars[1], 474);
++    int icons[4] = { gCurrent_graf_data->power_up_icon_x, gCurrent_graf_data->power_up_icon_y + gCurrent_graf_data->power_up_icon_y_pitch,
++        gCurrent_graf_data->power_up_icon_countdown_x + 30, gCurrent_graf_data->power_up_icon_y + 5 * gCurrent_graf_data->power_up_icon_y_pitch + 32 };
++    gPowerup_move = DRClearMove(icons, taken, count, 0, gap, 8, 632); // room for all five, so that they do not jump in the race
++
++    if (gProgram_state.cockpit_on && gProgram_state.cockpit_image_index >= 0) {
++        return; // there they are part of the dashboard
++    }
++    for (int i = 0; i < car->dim_count[0]; i++) {
++        if (car->dim_top[0][i] > 240) {
++            Cover(car->dim_left[0][i] < 320 ? tacho : damage, car->dim_left[0][i], car->dim_top[0][i], car->dim_right[0][i], car->dim_bottom[0][i]);
++        }
++    }
++    if (image != NULL) {
++        Cover(tacho, car->tacho_x[0], car->tacho_y[0], car->tacho_x[0] + image->width, car->tacho_y[0] + image->height);
++    } else if (car->tacho_radius_2[0] >= 0) { // a needle alone
++        int reach = MAX(abs(car->tacho_radius_1[0]), car->tacho_radius_2[0]);
++        Cover(tacho, car->tacho_centre_x[0] - reach, car->tacho_centre_y[0] - reach, car->tacho_centre_x[0] + reach, car->tacho_centre_y[0] + reach);
++    }
++    image = car->damage_background;
++    if (image != NULL) {
++        Cover(damage, car->damage_background_x, car->damage_background_y, car->damage_background_x + image->width, car->damage_background_y + image->height);
++    }
++    tacho[1] -= gHud_lift;
++    tacho[3] -= gHud_lift;
++    damage[1] -= gHud_lift;
++    damage[3] -= gHud_lift;
++    gTacho_move = DRClearMove(tacho, taken, count, 0, gap, 8, 632);
++    tacho[0] += gTacho_move;
++    tacho[2] += gTacho_move;
++    memcpy(taken[count], tacho, sizeof(tacho));
++    gDamage_move = DRClearMove(damage, taken, count + 1, 0, gap, 8, 632);
++}
++#endif
++
+ // IDA: void __cdecl DimAFewBits()
+ void DimAFewBits(void) {
+     int i;
+@@ -292,12 +362,15 @@ void DimAFewBits(void) {
+     int dim_index; // Added
+     dim_index = gProgram_state.cockpit_on && gProgram_state.cockpit_image_index >= 0;
+     for (i = 0; i < gProgram_state.current_car.dim_count[dim_index]; i++) {
++        int low = gProgram_state.current_car.dim_top[dim_index][i] > gBack_screen->height / 2;
++        int lift = low ? gHud_lift : 0;
++        int move = !low ? 0 : gProgram_state.current_car.dim_left[dim_index][i] < gBack_screen->width / 2 ? gTacho_move : gDamage_move;
+         DimRectangle(
+             gBack_screen,
+-            gProgram_state.current_car.dim_left[dim_index][i],
+-            gProgram_state.current_car.dim_top[dim_index][i],
+-            gProgram_state.current_car.dim_right[dim_index][i],
+-            gProgram_state.current_car.dim_bottom[dim_index][i],
++            gProgram_state.current_car.dim_left[dim_index][i] + move,
++            gProgram_state.current_car.dim_top[dim_index][i] - lift,
++            gProgram_state.current_car.dim_right[dim_index][i] + move,
++            gProgram_state.current_car.dim_bottom[dim_index][i] - lift,
+             1);
+     }
+ }
+@@ -340,9 +413,9 @@ void DoPSPowerHeadup(int pY, int pLevel, char* pName, int pBar_colour) {
+ void DoPSPowerupHeadups(void) {
+     LOG_TRACE("()");
+ 
+-    DoPSPowerHeadup(gCurrent_graf_data->armour_headup_y[gProgram_state.cockpit_on], gProgram_state.current_car.power_up_levels[0], "A", 45);
+-    DoPSPowerHeadup(gCurrent_graf_data->power_headup_y[gProgram_state.cockpit_on], gProgram_state.current_car.power_up_levels[1], "P", 99);
+-    DoPSPowerHeadup(gCurrent_graf_data->offense_headup_y[gProgram_state.cockpit_on], gProgram_state.current_car.power_up_levels[2], "O", 4);
++    DoPSPowerHeadup(gCurrent_graf_data->armour_headup_y[gProgram_state.cockpit_on] + gPS_drop, gProgram_state.current_car.power_up_levels[0], "A", 45);
++    DoPSPowerHeadup(gCurrent_graf_data->power_headup_y[gProgram_state.cockpit_on] + gPS_drop, gProgram_state.current_car.power_up_levels[1], "P", 99);
++    DoPSPowerHeadup(gCurrent_graf_data->offense_headup_y[gProgram_state.cockpit_on] + gPS_drop, gProgram_state.current_car.power_up_levels[2], "O", 4);
+ }
+ 
+ // IDA: void __usercall DoHeadups(tU32 pThe_time@<EAX>)
+@@ -389,7 +462,7 @@ void DoHeadups(tU32 pThe_time) {
+                     switch (the_headup->type) {
+                     case eHeadup_text:
+                         if (the_headup->cockpit_anchored) {
+-                            y_offset = gScreen_wobble_y;
++                            y_offset = gScreen_wobble_y - gHeadup_drop;
+                         } else {
+                             y_offset = 0;
+                         }
+@@ -409,7 +482,7 @@ void DoHeadups(tU32 pThe_time) {
+                     case eHeadup_coloured_text:
+                         if (the_headup->clever) {
+                             if (the_headup->cockpit_anchored) {
+-                                y_offset = gScreen_wobble_y;
++                                y_offset = gScreen_wobble_y - gHeadup_drop;
+                             } else {
+                                 y_offset = 0;
+                             }
+@@ -427,7 +500,7 @@ void DoHeadups(tU32 pThe_time) {
+                                 the_headup->right_edge);
+                         } else {
+                             if (the_headup->cockpit_anchored) {
+-                                y_offset = gScreen_wobble_y;
++                                y_offset = gScreen_wobble_y - gHeadup_drop;
+                             } else {
+                                 y_offset = 0;
+                             }
+@@ -447,7 +520,7 @@ void DoHeadups(tU32 pThe_time) {
+                         break;
+                     case eHeadup_image:
+                         if (the_headup->cockpit_anchored) {
+-                            y_offset = gScreen_wobble_y;
++                            y_offset = gScreen_wobble_y - gHeadup_drop;
+                         } else {
+                             y_offset = 0;
+                         }
+@@ -582,7 +655,7 @@ void DoHeadups(tU32 pThe_time) {
+ 
+                     case eHeadup_box_text:
+                         if (the_headup->cockpit_anchored) {
+-                            y_offset = gScreen_wobble_y;
++                            y_offset = gScreen_wobble_y - gHeadup_drop;
+                         } else {
+                             y_offset = 0;
+                         }
+@@ -1005,13 +1078,13 @@ void DoDamageScreen(tU32 pThe_time) {
+         the_wobble_x = gScreen_wobble_x;
+         the_wobble_y = gScreen_wobble_y;
+     } else {
+-        the_wobble_x = gProgram_state.current_car.damage_x_offset;
+-        the_wobble_y = gProgram_state.current_car.damage_y_offset;
++        the_wobble_x = gProgram_state.current_car.damage_x_offset + gDamage_move;
++        the_wobble_y = gProgram_state.current_car.damage_y_offset - gHud_lift;
+         if (gProgram_state.current_car.damage_background) {
+             DRPixelmapRectangleMaskedCopy(
+                 gBack_screen,
+-                gProgram_state.current_car.damage_background_x,
+-                gProgram_state.current_car.damage_background_y,
++                gProgram_state.current_car.damage_background_x + gDamage_move,
++                gProgram_state.current_car.damage_background_y - gHud_lift,
+                 gProgram_state.current_car.damage_background,
+                 0,
+                 0,
+@@ -1088,8 +1161,8 @@ void DoInstruments(tU32 pThe_time) {
+             the_wobble_x = gScreen_wobble_x;
+             the_wobble_y = gScreen_wobble_y;
+         } else {
+-            the_wobble_x = 0;
+-            the_wobble_y = 0;
++            the_wobble_x = gTacho_move;
++            the_wobble_y = -gHud_lift;
+         }
+         tacho_image = gProgram_state.current_car.tacho_image[gProgram_state.cockpit_on];
+         if (gProgram_state.current_car.tacho_radius_2[gProgram_state.cockpit_on] >= 0) {
+diff --git a/src/DETHRACE/common/displays.h b/src/DETHRACE/common/displays.h
+index 7a4f564..62fdd50 100644
+--- a/src/DETHRACE/common/displays.h
++++ b/src/DETHRACE/common/displays.h
+@@ -4,6 +4,10 @@
+ #include "brender/br_types.h"
+ #include "dr_types.h"
+ 
++void PlaceInstruments(int pHud_x, int pHud_y);
++extern int gHud_lift;
++extern int gHeadup_drop;
++extern int gPowerup_move;
+ extern int gLast_fancy_index;
+ extern int gLast_credit_headup__displays; // suffix added to avoid duplicate symbol
+ extern int gLast_time_credit_headup;
+diff --git a/src/DETHRACE/common/graphics.c b/src/DETHRACE/common/graphics.c
+index 20adb72..70f2e24 100644
+--- a/src/DETHRACE/common/graphics.c
++++ b/src/DETHRACE/common/graphics.c
+@@ -210,7 +210,7 @@ tWobble_spec gWobble_array[5];
+ tSaved_table gSaved_shade_tables[100];
+ tCursor_giblet gCursor_giblets[45];
+ tTransient_bm gTransient_bitmaps[50];
+-float gCosine_array[64];
++float gCosine_array[65]; // 65: the instrument needles use index 64 (90 degrees)
+ br_pixelmap* gCursors[8];
+ br_pixelmap* gCursor_giblet_images[18];
+ br_pixelmap* gEval_1;
+@@ -1417,6 +1417,10 @@ void ProcessShadow(tCar_spec* pCar, br_actor* pWorld, tTrack_spec* pTrack_spec,
+         }
+     }
+     gShadow_actor->render_style = BR_RSTYLE_NONE;
++    // verts and faces die here, but the next track load still walks this model.
++    gShadow_model->vertices = NULL;
++    gShadow_model->faces = NULL;
++    gShadow_model->nvertices = gShadow_model->nfaces = 0;
+     for (i = 0; i < gShadow_clip_plane_count; i++) {
+         BrClipPlaneDisable(gShadow_clip_planes[i].clip);
+     }
+@@ -1940,11 +1944,21 @@ void RenderAFrame(int pDepth_mask_on) {
+                     gRearview_screen->width,gRearview_screen->height);
+             }
+         }
++#ifdef __ANDROID__
++        /* Counters and instruments stand 14 dp from the top and bottom edges. */
++        gHeadup_drop = wide_back != NULL ? 8 : 0;
++        gHud_lift = wide_back != NULL && !cockpit_on ? 6 : 0;
++        PlaceInstruments(wide_back != NULL ? (wide_back->width - 640) / 2 : 0, wide_back != NULL ? 3 : 0);
++#endif
+         DimAFewBits();
+         DoDamageScreen(the_time);
+         if (!gAction_replay_mode || gAR_fudge_headups) {
+             DoPratcam(the_time);
++            gBack_screen->pixels = (char*)gBack_screen->pixels + gHeadup_drop * gBack_screen->row_bytes;
++            gBack_screen->height -= gHeadup_drop;
+             DoHeadups(the_time);
++            gBack_screen->pixels = (char*)gBack_screen->pixels - gHeadup_drop * gBack_screen->row_bytes;
++            gBack_screen->height += gHeadup_drop;
+         }
+         DoInstruments(the_time);
+         DoSteeringWheel(the_time);
+diff --git a/src/DETHRACE/common/graphics.h b/src/DETHRACE/common/graphics.h
+index ec59034..02ff1ac 100644
+--- a/src/DETHRACE/common/graphics.h
++++ b/src/DETHRACE/common/graphics.h
+@@ -42,7 +42,7 @@ extern tWobble_spec gWobble_array[5];
+ extern tSaved_table gSaved_shade_tables[100];
+ extern tCursor_giblet gCursor_giblets[45];
+ extern tTransient_bm gTransient_bitmaps[50];
+-extern float gCosine_array[64];
++extern float gCosine_array[65];
+ extern br_pixelmap* gCursors[8];
+ extern br_pixelmap* gCursor_giblet_images[18];
+ extern br_pixelmap* gEval_1;
+diff --git a/src/DETHRACE/common/loading.c b/src/DETHRACE/common/loading.c
+index c484a10..ecd0444 100644
+--- a/src/DETHRACE/common/loading.c
++++ b/src/DETHRACE/common/loading.c
+@@ -3170,6 +3170,21 @@ void FillInRaceInfo(tRace_info* pThe_race) {
+     strcpy(gProgram_state.track_file_name, pThe_race->track_file_name);
+ }
+ 
++// Files that the game writes go to DETHRACE_SAVE_DIR, so that a backup of the saves holds no game data
++static FILE* OpenSaveOrData(const char* pFilename, const char* pMode) {
++    const char* save_dir = getenv("DETHRACE_SAVE_DIR");
++    if (save_dir != NULL) {
++        char path[1024];
++        const char* name = strrchr(pFilename, '/');
++        snprintf(path, sizeof(path), "%s/%s", save_dir, name != NULL ? name + 1 : pFilename);
++        FILE* f = fopen(path, pMode);
++        if (f != NULL || strchr(pMode, 'w') != NULL) {
++            return f;
++        }
++    }
++    return Harness_Hook_fopen(pFilename, pMode);
++}
++
+ // IDA: FILE* __usercall OldDRfopen@<EAX>(char *pFilename@<EAX>, char *pMode@<EDX>)
+ FILE* OldDRfopen(char* pFilename, char* pMode) {
+     FILE* fp;
+@@ -3186,7 +3201,7 @@ FILE* OldDRfopen(char* pFilename, char* pMode) {
+ 
+     LOG_TRACE("(\"%s\", \"%s\")", pFilename, pMode);
+ 
+-    fp = Harness_Hook_fopen(pFilename, pMode);
++    fp = OpenSaveOrData(pFilename, pMode);
+ 
+     if (fp != NULL) {
+ 
+@@ -3561,7 +3576,9 @@ int RestoreOptions(void) {
+             } else if (!strcmp(token, "SoundDetailLevel")) {
+                 SetSoundDetailLevel((int)arg);
+             } else if (!strcmp(token, "ScreenSize")) {
++#ifndef __ANDROID__ // no key to make the view larger again; the Splat Pack ships with 2
+                 SetScreenSize((int)arg);
++#endif
+             } else if (!strcmp(token, "MapRenderX")) {
+                 gMap_render_x = arg;
+             } else if (!strcmp(token, "MapRenderY")) {
+diff --git a/src/DETHRACE/common/mainloop.c b/src/DETHRACE/common/mainloop.c
+index 6ba2613..874e1e1 100644
+--- a/src/DETHRACE/common/mainloop.c
++++ b/src/DETHRACE/common/mainloop.c
+@@ -382,24 +382,27 @@ void UpdateFramePeriod(tU32* pCamera_period) {
+         *pCamera_period = gFrame_period;
+         gActual_last_tick_count = new_tick_count;
+     }
+-    if (gFrame_period >= 10) {
++#ifdef DETHRACE_FIX_BUGS
++#define MIN_FRAME_PERIOD 1 // 10 breaks the clock and speeds the camera up above 100 fps
++#else
++#define MIN_FRAME_PERIOD 10
++#endif
++    if (gFrame_period >= MIN_FRAME_PERIOD) {
+         if (gFrame_period > 1000) {
+             gFrame_period = 1000;
+             gLast_tick_count = new_tick_count;
+         }
+     } else {
+         // The following makes the timer go too fast when the real frame rate is high (=low frame period)
+-#ifndef DETHRACE_FIX_BUGS
+-        gFrame_period = 10;
+-#endif
++        gFrame_period = MIN_FRAME_PERIOD;
+         gLast_tick_count = new_tick_count;
+     }
+-    if (*pCamera_period >= 10) {
++    if (*pCamera_period >= MIN_FRAME_PERIOD) {
+         if (*pCamera_period > 1000) {
+             *pCamera_period = 1000;
+         }
+     } else {
+-        *pCamera_period = 10;
++        *pCamera_period = MIN_FRAME_PERIOD;
+     }
+ }
+ 
+diff --git a/src/DETHRACE/common/newgame.c b/src/DETHRACE/common/newgame.c
+index 90cae19..cb3a428 100644
+--- a/src/DETHRACE/common/newgame.c
++++ b/src/DETHRACE/common/newgame.c
+@@ -338,6 +338,9 @@ int DoOnePlayerStart(void) {
+             }
+ 
+             if (SelectSkillLevel()) {
++#ifdef __ANDROID__
++                SaveOptions(); // keeps the typed name when the app is swiped away
++#endif
+                 DoGoToRaceAnimation();
+                 StartLoadingScreen();
+                 AboutToLoadFirstCar();
+diff --git a/src/DETHRACE/common/powerup.c b/src/DETHRACE/common/powerup.c
+index b479ebe..72491dc 100644
+--- a/src/DETHRACE/common/powerup.c
++++ b/src/DETHRACE/common/powerup.c
+@@ -449,6 +449,8 @@ void DrawPowerups(tU32 pTime) {
+     br_pixelmap* fizzle_pix;
+     LOG_TRACE("(%d)", pTime);
+ 
++    int x = gCurrent_graf_data->power_up_icon_x + gPowerup_move;
++    int countdown_x = gCurrent_graf_data->power_up_icon_countdown_x + gPowerup_move;
+     y = gCurrent_graf_data->power_up_icon_y;
+     for (i = 0; i < gNumber_of_icons && i < 5; i++) {
+         the_icon = &gIcon_list[i];
+@@ -473,7 +475,7 @@ void DrawPowerups(tU32 pTime) {
+         }
+         if (the_icon->fizzle_stage >= 4) {
+             DRPixelmapRectangleMaskedCopy(gBack_screen,
+-                gCurrent_graf_data->power_up_icon_x, y,
++                x, y,
+                 the_powerup->icon, 0, 0, the_powerup->icon->width, the_powerup->icon->height);
+             if (the_powerup->type == ePowerup_timed) {
+                 timer = the_powerup->lose_time - pTime;
+@@ -482,20 +484,20 @@ void DrawPowerups(tU32 pTime) {
+                 }
+                 TimerString(timer, s, 0, 0);
+                 TransDRPixelmapText(gBack_screen,
+-                    gCurrent_graf_data->power_up_icon_countdown_x,
++                    countdown_x,
+                     y + gCurrent_graf_data->power_up_icon_countdown_y_offset,
+-                    &gFonts[1], s, gCurrent_graf_data->power_up_icon_countdown_x + 30);
++                    &gFonts[1], s, countdown_x + 30);
+             } else if (the_powerup->current_value > 0) {
+                 sprintf(s, "%d", the_powerup->current_value);
+                 TransDRPixelmapText(gBack_screen,
+-                    gCurrent_graf_data->power_up_icon_countdown_x,
++                    countdown_x,
+                     y + gCurrent_graf_data->power_up_icon_countdown_y_offset,
+-                    &gFonts[2], s, gCurrent_graf_data->power_up_icon_countdown_x + 30);
++                    &gFonts[2], s, countdown_x + 30);
+             }
+         } else {
+             fizzle_pix = gFizzle_in[the_powerup->fizzle_type];
+             DRPixelmapRectangleMaskedCopy(gBack_screen,
+-                gCurrent_graf_data->power_up_icon_x, y, fizzle_pix, 0,
++                x, y, fizzle_pix, 0,
+                 the_icon->fizzle_stage * gFizzle_height, fizzle_pix->width, gFizzle_height);
+         }
+     }
+diff --git a/src/DETHRACE/common/sound.c b/src/DETHRACE/common/sound.c
+index a556a42..e8704d1 100644
+--- a/src/DETHRACE/common/sound.c
++++ b/src/DETHRACE/common/sound.c
+@@ -315,7 +315,8 @@ void DRS3Service(void) {
+ // IDA: int __usercall DRS3OutletSoundsPlaying@<EAX>(tS3_outlet_ptr pOutlet@<EAX>)
+ int DRS3OutletSoundsPlaying(tS3_outlet_ptr pOutlet) {
+     LOG_TRACE("(%d)", pOutlet);
+-    NOT_IMPLEMENTED();
++
++    return gSound_enabled ? S3OutletSoundsPlaying(pOutlet) : 0;
+ }
+ 
+ // IDA: int __usercall DRS3SoundStillPlaying@<EAX>(tS3_sound_tag pSound_tag@<EAX>)
+diff --git a/src/DETHRACE/common/spark.c b/src/DETHRACE/common/spark.c
+index 3680cec..87a8b46 100644
+--- a/src/DETHRACE/common/spark.c
++++ b/src/DETHRACE/common/spark.c
+@@ -866,9 +866,7 @@ void SmokeLine(int l, int x, br_scalar zbuff, int r_squared, tU8* scr_ptr, tU16*
+     LOG_TRACE("(%d, %d, %f, %d, %p, %p, %p, %f, %f, %f)", l, x, zbuff, r_squared, scr_ptr, depth_ptr, shade_ptr, r_multiplier, z_multiplier, shade_offset);
+ 
+     scr_ptr += gOffset;
+-    if (gProgram_state.cockpit_on) {
+-        depth_ptr += gOffset;
+-    }
++    depth_ptr += gOffset; // the original only does this in cockpit view and reads past the buffer in the others
+     z = (1.f - zbuff) * 32768.0f;
+     r_multiplier_int = r_multiplier * 65536.0f;
+     shade_offset_int = shade_offset * 65536.0f;
+@@ -958,7 +956,7 @@ void SmokeCircle(br_vector3* o, br_scalar r, br_scalar extra_z, br_scalar streng
+             inc = -sqrtf(max_r_squared - r_squared);
+             r_squared += inc * inc;
+         }
+-        if (pRender_screen->height < oy + ry) {
++        if (pRender_screen->height <= oy + ry) { // "<" drew one line above the screen buffer
+             y_limit = pRender_screen->height - oy - 1;
+         }
+         l = -2 * inc;
+diff --git a/src/S3/audio.c b/src/S3/audio.c
+index 66fc00a..29cbdc8 100644
+--- a/src/S3/audio.c
++++ b/src/S3/audio.c
+@@ -228,6 +228,9 @@ int S3DisposeDescriptor(tS3_sound_id id) {
+         }
+         S3MemFree(desc->sound_data);
+         desc->sound_data = NULL;
++        ma_sound_uninit(desc->sound_buffer);
++        free(desc->sound_buffer);
++        desc->sound_buffer = NULL;
+     }
+ 
+     return 0;
+@@ -1119,6 +1122,15 @@ int S3SoundStillPlaying(tS3_sound_tag pTag) {
+     return S3ServiceChannel(chan) != 0;
+ }
+ 
++int S3OutletSoundsPlaying(tS3_outlet* outlet) {
++    int count = 0;
++
++    for (tS3_channel* chan = outlet ? outlet->channel_list : NULL; chan; chan = chan->next) {
++        count += S3SoundStillPlaying(chan->tag);
++    }
++    return count;
++}
++
+ int S3StopSound(tS3_sound_tag pTag) {
+     tS3_channel* chan; // [esp+Ch] [ebp-4h]
+ 
+diff --git a/src/S3/include/s3/s3.h b/src/S3/include/s3/s3.h
+index cbb20e4..769da33 100644
+--- a/src/S3/include/s3/s3.h
++++ b/src/S3/include/s3/s3.h
+@@ -58,6 +58,7 @@ tS3_sound_tag S3StartSound(tS3_outlet_ptr pOutlet, tS3_sound_id pSound);
+ tS3_sound_tag S3StartSound2(tS3_outlet_ptr pOutlet, tS3_sound_id pSound, tS3_repeats pRepeats, tS3_volume pLVolume, tS3_volume pRVolume, tS3_pitch pPitch, tS3_speed pSpeed);
+ void S3StopAllOutletSounds(void);
+ int S3SoundStillPlaying(tS3_sound_tag pSound);
++int S3OutletSoundsPlaying(tS3_outlet_ptr pOutlet);
+ int S3StopSound(tS3_sound_tag pSound_tag);
+ int S3StopOutletSound(tS3_outlet_ptr pOutlet);
+ int S3SetOutletVolume(tS3_outlet_ptr pOutlet, tS3_volume pVolume);
+diff --git a/src/harness/platforms/screen_layout.h b/src/harness/platforms/screen_layout.h
+index 419fd40..2317041 100644
+--- a/src/harness/platforms/screen_layout.h
++++ b/src/harness/platforms/screen_layout.h
+@@ -28,6 +28,47 @@ static inline int DRScreenLayoutInit(DRScreenLayout* s, int ww, int wh,
+     return s->w > 0 && s->h > 0;
+ }
+ 
++/* A doubled menu is 640x400 in the middle of the canvas: enlarge the canvas
++ * until the menu, not the canvas, touches the edges of the surface. */
++static inline void DRScreenLayoutZoomMenu(DRScreenLayout* s) {
++    double sx = s->drawable_w / 640.0, sy = s->drawable_h / 400.0;
++    double scale = sx < sy ? sx : sy;
++    s->w = (int)(s->game_w * scale + .5);
++    s->h = (int)(s->game_h * scale + .5);
++    s->x = (s->drawable_w - s->w) / 2;
++    s->y = (s->drawable_h - s->h) / 2;
++}
++
++/* Rectangles are left, top, right, bottom. PART holds fractions of the
++ * surface; the canvas rectangle may lie outside the picture. */
++static inline void DRScreenToCanvas(const DRScreenLayout* s, const float part[4], int canvas[4]) {
++    for (int i = 0; i < 4; i++) {
++        double at = i & 1 ? ((double)part[i] * s->drawable_h - s->y) * s->game_h / s->h
++                          : ((double)part[i] * s->drawable_w - s->x) * s->game_w / s->w;
++        canvas[i] = (int)(at + 10000) - 10000 + (i >= 2); /* never smaller than the control */
++    }
++}
++
++/* Smallest move along AXIS (0: x, 1: y) that keeps BOX a GAP away from every
++ * taken rectangle and between LOW and HIGH. 0 when there is no such place. */
++static inline int DRClearMove(const int box[4], const int taken[][4], int count,
++    int axis, int gap, int low, int high) {
++    int best = 0, found = 0, cross = 1 - axis;
++    for (int i = -1; i < 2 * count; i++) {
++        int move = i < 0 ? 0 : i & 1 ? taken[i / 2][axis] - gap - box[axis + 2]
++                                     : taken[i / 2][axis + 2] + gap - box[axis];
++        int start = box[axis] + move, end = box[axis + 2] + move;
++        int blocked = i >= 0 && (start < low || end > high);
++        for (int j = 0; j < count && !blocked; j++)
++            blocked = start < taken[j][axis + 2] + gap && end > taken[j][axis] - gap
++                && box[cross] < taken[j][cross + 2] + gap && box[cross + 2] > taken[j][cross] - gap;
++        if (blocked) continue;
++        if (!found || (move < 0 ? -move : move) < (best < 0 ? -best : best)) best = move;
++        found = 1;
++    }
++    return best;
++}
++
+ static inline int DRScreenMapPointer(const DRScreenLayout* s, int wx, int wy,
+     int doubled_menu, int* gx, int* gy) {
+     if (s->w <= 0 || s->h <= 0) { *gx = *gy = 0; return 0; }
+diff --git a/src/harness/platforms/sdl_opengl.c b/src/harness/platforms/sdl_opengl.c
+index 1e1c7a1..fbddbdb 100644
+--- a/src/harness/platforms/sdl_opengl.c
++++ b/src/harness/platforms/sdl_opengl.c
+@@ -37,6 +37,18 @@ int window_width, window_height;
+ int vp_x, vp_y, vp_width, vp_height;
+ 
+ static DRScreenLayout screen_layout;
++#ifdef __ANDROID__
++static DRScreenLayout race_layout; /* the same without the zoom of the menus */
++void DRAndroidToCanvas(const float part[4], int canvas[4]) { DRScreenToCanvas(&race_layout, part, canvas); }
++#endif
++static Uint32 mouse_pressed; /* time of a press that the game has not read yet */
++static Uint32 mouse_since;   /* first read of that press */
++static int mouse_reads;
++#ifdef __ANDROID__
++static int menu_zoom;              /* the last picture was a doubled 320x200 menu */
++static int back_pressed;           /* a Back key waits for the next keyboard poll */
++static Uint32 back_until;
++#endif
+ 
+ static void update_viewport(void) {
+     int drawable_width, drawable_height;
+@@ -56,6 +68,10 @@ static void update_viewport(void) {
+ #endif
+     if (!DRScreenLayoutInit(&screen_layout, window_width, window_height,
+         drawable_width, drawable_height, render_width, render_height, stretch)) return;
++#ifdef __ANDROID__
++    race_layout = screen_layout;
++    if (menu_zoom) DRScreenLayoutZoomMenu(&screen_layout);
++#endif
+     vp_x = screen_layout.x; vp_y = screen_layout.y;
+     vp_width = screen_layout.w; vp_height = screen_layout.h;
+     GLRenderer_SetViewport(vp_x, vp_y, vp_width, vp_height);
+@@ -227,6 +243,9 @@ int dr_app_event_watch(void* userdata, SDL_Event* event) {
+     (void)userdata;
+     switch (event->type) {
+     case SDL_APP_WILLENTERBACKGROUND:
++        // Open the pause menu, so that the race does not run on when the player comes back
++        if (gProgram_state.racing && !gInterface_within_race_mode && !gAction_replay_mode) back_pressed = 1;
++        // fallthrough
+     case SDL_APP_DIDENTERBACKGROUND:
+         Audio_SetPaused(1);
+         break;
+@@ -286,6 +305,7 @@ static void dr_poll_controllers(void) {
+             dr_controllers[i] = NULL;
+             dr_input_latches[i] = 0;
+             memset(dr_activity_axes[i],0,sizeof(dr_activity_axes[i]));
++            DRAndroidGamepadGone();
+         }
+     }
+     for (int device = 0; device < SDL_NumJoysticks(); ++device) {
+@@ -356,6 +376,18 @@ static void dr_poll_controllers(void) {
+ 
+ #endif /* __ANDROID__ */
+ 
++#ifdef __ANDROID__
++static void present_screen(uint8_t* pixels) {
++    /* Only PDScreenBufferSwap's doubled menus go through gTemp_screen. */
++    int menu = gTemp_screen != NULL && pixels == gTemp_screen->pixels;
++    if (menu != menu_zoom) {
++        menu_zoom = menu;
++        update_viewport();
++    }
++    GLRenderer_FullScreenQuad(pixels);
++}
++#endif
++
+ static int get_and_handle_message(MSG_* msg) {
+     SDL_Event event;
+     int dinput_key;
+@@ -377,6 +409,13 @@ static int get_and_handle_message(MSG_* msg) {
+                 }
+             }
+ 
++#ifdef __ANDROID__
++            // Down and up arrive together, so the key is held in get_keyboard_state.
++            if (event.key.keysym.scancode == SDL_SCANCODE_AC_BACK) {
++                if (event.type == SDL_KEYDOWN) back_pressed = 1;
++                break;
++            }
++#endif
+             // Map incoming SDL scancode to DirectInput DIK_* key code.
+             // https://github.com/DanielGibson/Snippets/blob/master/sdl2_scancode_to_dinput.h
+             dinput_key = sdlScanCodeToDirectInputKeyNum[event.key.keysym.scancode];
+@@ -389,6 +428,10 @@ static int get_and_handle_message(MSG_* msg) {
+             directinput_key_state[dinput_key] = (event.type == SDL_KEYDOWN ? 0x80 : 0);
+             break;
+ 
++        case SDL_MOUSEBUTTONDOWN:
++            if (event.button.button == SDL_BUTTON_LEFT) mouse_pressed = event.button.timestamp | 1;
++            break;
++
+         case SDL_WINDOWEVENT:
+             switch (event.window.event) {
+             case SDL_WINDOWEVENT_FOCUS_LOST:
+@@ -448,6 +491,14 @@ static void get_keyboard_state(unsigned int count, uint8_t* buffer) {
+     dr_poll_controllers();
+     for (unsigned int i = 0; i < count; ++i)
+         buffer[i] = directinput_key_state[i] | dr_controller_keys[i];
++    if (back_pressed) {
++        back_pressed = 0;
++        back_until = SDL_GetTicks() + 80;
++    }
++    if (back_until) {
++        if (SDL_TICKS_PASSED(SDL_GetTicks(), back_until)) back_until = 0;
++        else if (count > 1) buffer[1] = 0x80; /* DIK_ESCAPE */
++    }
+ #else
+     memcpy(buffer, directinput_key_state, count);
+ #endif
+@@ -466,6 +517,17 @@ static int map_mouse_position(int* x, int* y) {
+ static int get_mouse_buttons(int* pButton1, int* pButton2) {
+     int state = SDL_GetMouseState(NULL, NULL);
+     int x, y;
++    Uint32 now = SDL_GetTicks();
++    // A quick tap can end between two reads. An old one (a touch in the race) must not click in the next menu.
++    if (mouse_pressed) {
++        mouse_since = SDL_TICKS_PASSED(now, mouse_pressed + 500) ? 0 : now | 1;
++        mouse_reads = 0;
++        mouse_pressed = 0;
++    }
++    // A menu frame reads twice and can take longer than 80 ms. A third late read could click in the next menu.
++    if (mouse_since && (++mouse_reads <= 2 ? !SDL_TICKS_PASSED(now, mouse_since + 500)
++                                           : !SDL_TICKS_PASSED(now, mouse_since + 80))) state |= SDL_BUTTON_LMASK;
++    else mouse_since = 0;
+     /* A tap in a letterbox/menu margin must not click a clamped edge item. */
+     if (!map_mouse_position(&x, &y)) state = 0;
+     *pButton1 = state & SDL_BUTTON_LMASK;
+@@ -507,7 +569,11 @@ void Harness_Platform_Init(tHarness_platform* platform) {
+     platform->Renderer_BufferMaterial = GLRenderer_BufferMaterial;
+     platform->Renderer_BufferTexture = GLRenderer_BufferTexture;
+     platform->Renderer_SetPalette = set_palette;
++#ifdef __ANDROID__
++    platform->Renderer_FullScreenQuad = present_screen;
++#else
+     platform->Renderer_FullScreenQuad = GLRenderer_FullScreenQuad;
++#endif
+     platform->Renderer_Model = GLRenderer_Model;
+     platform->Renderer_ClearBuffers = GLRenderer_ClearBuffers;
+     platform->Renderer_FlushBuffers = GLRenderer_FlushBuffers;
+diff --git a/src/harness/renderers/gl/stored_context.c b/src/harness/renderers/gl/stored_context.c
+index 40c9f65..daa674a 100644
+--- a/src/harness/renderers/gl/stored_context.c
++++ b/src/harness/renderers/gl/stored_context.c
+@@ -30,6 +30,13 @@ br_object_dispatch dispatch_funcs = {
+     NULL
+ };
+ 
++static void free_pixelmap(br_object* o) {
++    glDeleteTextures(1, &((tStored_pixelmap*)o)->id);
++    free(o);
++}
++
++static br_object_dispatch pixelmap_dispatch = { ._free = free_pixelmap };
++
+ tStored_model_context* NewStoredModelContext(void) {
+     tStored_model_context* ctx = malloc(sizeof(tStored_model_context));
+     ctx->dispatch = &dispatch_funcs;
+@@ -48,6 +55,7 @@ tStored_material* NewStoredMaterial(void) {
+ 
+ tStored_pixelmap* NewStoredPixelmap(void) {
+     tStored_pixelmap* ctx = malloc(sizeof(tStored_pixelmap));
++    ctx->dispatch = &pixelmap_dispatch;
+     ctx->id = 0;
+     return ctx;
+ }
+diff --git a/src/harness/renderers/gl/stored_context.h b/src/harness/renderers/gl/stored_context.h
+index 60cc917..7f00352 100644
+--- a/src/harness/renderers/gl/stored_context.h
++++ b/src/harness/renderers/gl/stored_context.h
+@@ -12,6 +12,7 @@ typedef struct tStored_model_context {
+ } tStored_model_context;
+ 
+ typedef struct tStored_pixelmap {
++    br_object_dispatch* dispatch;
+     GLuint id;
+ } tStored_pixelmap;
+ 
+diff --git a/test/android/screen_layout_test.c b/test/android/screen_layout_test.c
+index c5ee4bc..c46ac76 100644
+--- a/test/android/screen_layout_test.c
++++ b/test/android/screen_layout_test.c
+@@ -9,8 +9,65 @@ static void check_point(DRScreenLayout* s, int wx, int wy, int menu,
+     assert(x == want_x && y == want_y && inside == want_inside);
+ }
+ 
++/* CONTROLS are pixels of the surface, BOX is an instrument of the HUD (640 columns in the middle of the canvas). */
++static int move_of(DRScreenLayout* s, const float (*controls)[4], int count, const int* box, int axis) {
++    int taken[9][4];
++    int hud_x = (s->game_w - 640) / 2, hud_y = s->game_h == 486 ? 3 : 0;
++    for (int i = 0; i < count; i++) {
++        float part[4];
++        for (int j = 0; j < 4; j++) part[j] = controls[i][j] / (j & 1 ? s->drawable_h : s->drawable_w);
++        DRScreenToCanvas(s, part, taken[i]);
++        for (int j = 0; j < 4; j++) taken[i][j] -= j & 1 ? hud_y : hud_x;
++    }
++    int move = DRClearMove(box, (const int (*)[4])taken, count, axis, 7, axis ? box[1] : 8, axis ? 474 : 632);
++    /* Whatever the move: on the surface it leaves 20 pixels to every control. */
++    double scale = (double)s->w / s->game_w;
++    double at[4];
++    for (int j = 0; j < 4; j++)
++        at[j] = (box[j] + (j % 2 == axis ? move : 0) + (j & 1 ? hud_y : hud_x)) * (j & 1 ? (double)s->h / s->game_h : scale) + (j & 1 ? s->y : s->x);
++    for (int i = 0; i < count; i++)
++        assert(at[0] >= controls[i][2] + 20 || at[2] <= controls[i][0] - 20
++            || at[1] >= controls[i][3] + 20 || at[3] <= controls[i][1] - 20);
++    return move;
++}
++
++static void check_instruments(void) {
++    /* 3120x1440, 100%: gas, brake, hand brake, repair, recover, camera, map, pause, steering. */
++    static const float normal[9][4] = {
++        {2692,1013,2966,1382}, {2383,1081,2656,1382}, {2383,868,2656,1045}, {154,883,428,1045}, {464,883,729,1045},
++        {2196,58,2429,220}, {2465,58,2697,220}, {2733,58,2966,220}, {154,1081,729,1382}};
++    float mirrored[9][4];
++    const int tacho[4] = {8,369,135,468}, damage[4] = {566,347,623,461}, bars[4] = {576,73,636,133}, icons[4] = {8,139,74,343};
++    DRScreenLayout s = {0};
++    for (int i = 0; i < 9; i++) {
++        mirrored[i][0] = 3120 - normal[i][2]; mirrored[i][1] = normal[i][1];
++        mirrored[i][2] = 3120 - normal[i][0]; mirrored[i][3] = normal[i][3];
++    }
++    for (int classic = 0; classic < 2; classic++) {
++        assert(DRScreenLayoutInit(&s,3120,1440,3120,1440,classic ? 640 : 1056,classic ? 480 : 486,!classic));
++        int t = move_of(&s, normal, 9, tacho, 0), d = move_of(&s, normal, 9, damage, 0);
++        assert(t > 30 && t < 50 && d < -25 && d > -50);
++        t = move_of(&s, mirrored, 9, tacho, 0); d = move_of(&s, mirrored, 9, damage, 0);
++        assert(t > 30 && t < 80 && d < 0 && d > -50);
++        int b = move_of(&s, normal, 9, bars, 1);
++        assert(b > 0 && b < 10);
++        t = move_of(&s, normal, 9, icons, 0); d = move_of(&s, mirrored, 9, icons, 0);
++        assert(t > 30 && t < 50 && d > 30 && d < 50); /* beside recover, or beside the hand brake */
++        assert(!move_of(&s, normal, 0, icons, 0));
++        assert(!move_of(&s, normal, 8, tacho, 0)); /* steering gone: no move */
++        assert(!move_of(&s, normal, 0, damage, 0));
++    }
++    /* A control in the middle of the way: jump over it, or stay when nothing is free. */
++    const int box[4] = {100,400,200,460}, two[2][4] = {{150,380,180,470},{190,380,400,470}}, all[1][4] = {{0,0,640,480}};
++    assert(DRClearMove(box, two, 1, 0, 7, 8, 632) == -57);
++    assert(DRClearMove(box, two, 2, 0, 7, 8, 632) == -57);
++    assert(DRClearMove(box, two, 2, 0, 7, 60, 632) == 307);
++    assert(DRClearMove(box, all, 1, 0, 7, 8, 632) == 0);
++}
++
+ int main(void) {
+     DRScreenLayout s = {0};
++    check_instruments();
+     /* S24 FE recording dimensions: the old build had 450px side bars. */
+     assert(DRScreenLayoutInit(&s, 2340,1080,2340,1080,640,480,0));
+     assert(s.x == 450 && s.y == 0 && s.w == 1440 && s.h == 1080);
+@@ -38,7 +95,15 @@ int main(void) {
+     assert(DRScreenLayoutInit(&s,1280,1024,1280,1024,640,480,0));
+     assert(s.x == 0 && s.y == 32 && s.w == 1280 && s.h == 960);
+     check_point(&s,640,512,1,160,100,1);
++    /* Zoomed menu on a 19.5:9 screen: 640x400 fills the height, corners map. */
++    assert(DRScreenLayoutInit(&s,3120,1440,3120,1440,1056,486,1));
++    DRScreenLayoutZoomMenu(&s);
++    assert(s.w == 3802 && s.h == 1750 && s.x == -341 && s.y == -155);
++    check_point(&s,1560,720,1,160,100,1);
++    check_point(&s,409,1,1,0,0,1);
++    check_point(&s,2711,1438,1,319,199,1);
++    check_point(&s,404,720,1,0,100,0);
+     assert(!DRScreenLayoutInit(&s,0,1080,2340,1080,640,480,1));
+-    puts("PASS: 4:3 / 16:9 fixed aspects, S24 FE menu button alignment, menu margins, HiDPI, boundaries");
++    puts("PASS: instruments clear of the touch controls, 4:3 / 16:9 fixed aspects, S24 FE menu button alignment, menu margins, HiDPI, boundaries");
+     return 0;
+ }
+diff --git a/test/android/test_controller_mapping.py b/test/android/test_controller_mapping.py
+index 339bf8c..9f1a4bb 100644
+--- a/test/android/test_controller_mapping.py
++++ b/test/android/test_controller_mapping.py
+@@ -25,6 +25,8 @@ static int gInterface_within_race_mode;
+ static SDL_GameController *dr_controllers[4];
+ static Sint16 dr_activity_axes[4][SDL_CONTROLLER_AXIS_MAX];
+ static int steering,keys[SDL_NUM_SCANCODES],pedal_acc,pedal_dec;static unsigned actions;
++static int gone;
++void DRAndroidGamepadGone(void){gone++;}
+ void DRAndroidSetGamepadDigital(int v){(void)v;}
+ void DRAndroidSetGamepadPedals(int a,int b){pedal_acc=a;pedal_dec=b;}
+ static Uint8 dr_controller_keys[SDL_NUM_SCANCODES];
+@@ -79,7 +81,7 @@ int main(void){
+  gInterface_within_race_mode=0;clear();fake[0].buttons[SDL_CONTROLLER_BUTTON_START]=1;poll();assert(keys[SDL_SCANCODE_ESCAPE]);
+  clear();fake[0].buttons[SDL_CONTROLLER_BUTTON_Y]=1;focus=0;poll();assert(actions==0&&steering==100000);
+  focus=1;poll();assert(actions==16);
+- connected=0;poll();assert(actions==0&&steering==100000&&closed==1);
++ assert(!gone);connected=0;poll();assert(actions==0&&steering==100000&&closed==1&&gone==1);
+  connected=2;clear();fake[0].buttons[SDL_CONTROLLER_BUTTON_X]=1;fake[1].buttons[SDL_CONTROLLER_BUTTON_RIGHTSHOULDER]=1;poll();assert(actions==9);
+  // Remap throttle to B, disable secondary throttle and change steering input.
+  connected=1;clear();setenv("DETHRACE_CONTROLLER_BINDINGS","1,109,9,10,3,8,4,6,106,107,-1,0,2",1);
+diff --git a/test/android/test_touch_bridge.py b/test/android/test_touch_bridge.py
+index 59cd4a9..6c95626 100644
+--- a/test/android/test_touch_bridge.py
++++ b/test/android/test_touch_bridge.py
+@@ -8,7 +8,7 @@ a=s.index('static SDL_atomic_t'); b=s.index('static SDL_SpinLock')
+ source=s[a:b]
+ names=['Java_com_dethrace_android_DethraceActivity_nativeTouch',
+        'Java_com_dethrace_android_DethraceActivity_nativeResetTouch',
+-       'DRAndroidUpdateTouch', 'DRAndroidTouchKey', 'DRAndroidSteering', 'DRAndroidFilterSteering', 'DRAndroidPedals', 'DRAndroidImpact']
++       'DRAndroidUpdateTouch', 'DRAndroidTouchKey', 'DRAndroidSteering', 'DRAndroidFilterSteering', 'DRAndroidPedals', 'DRAndroidImpact', 'DRAndroidControls']
+ for name in names:
+     start=s.index(name+'('); start=s.rfind('\n',0,start)+1
+     if name.startswith('Java_'): start=s.rfind('JNIEXPORT',0,start)
+@@ -41,6 +41,12 @@ static unsigned ticks=1000;
+ static unsigned SDL_GetTicks(void) {return ticks;}
+ static struct {int racing;} gProgram_state={1};
+ static int gInterface_within_race_mode, gKey_mapping[67];
++#define DR_ANDROID_CONTROLS 9
++#define SDL_AtomicLock(lock) (void)0
++#define SDL_AtomicUnlock(lock) (void)0
++static float control_parts[DR_ANDROID_CONTROLS][4];
++static int control_count;
++static void DRAndroidToCanvas(const float part[4], int canvas[4]) {canvas[0]=(int)part[0];}
+ #define KEYMAP_REPAIR 44
+ #define KEYMAP_RECOVERY 59
+ #define KEYMAP_COCKPIT 45
+@@ -132,6 +138,11 @@ int main(void) {
+  DRAndroidGamepadActivity(1001); assert(using_gamepad);
+  ticks=1002; Java_com_dethrace_android_DethraceActivity_nativeScreenTouched(NULL,NULL);
+  assert(!using_gamepad);
++ // The instruments dodge the controls only while these are on the screen.
++ int canvas[DR_ANDROID_CONTROLS][4];
++ assert(DRAndroidControls(canvas)==0);control_count=DR_ANDROID_CONTROLS;assert(DRAndroidControls(canvas)==DR_ANDROID_CONTROLS);
++ DRAndroidGamepadActivity(1003); assert(using_gamepad&&DRAndroidControls(canvas)==0);
++ DRAndroidGamepadGone(); assert(!using_gamepad&&DRAndroidControls(canvas)==DR_ANDROID_CONTROLS);
+  for(int i=0;i<67;i++) gKey_mapping[i]=i;
+  // Manual gear pulse: consume once, no repeat while held; release and menus clear.
+  DRAndroidSetGamepadButtons(256);assert(DRAndroidTakeGearChange()==1);assert(DRAndroidTakeGearChange()==0);
+diff --git a/test/android/test_touch_overlay.py b/test/android/test_touch_overlay.py
+index 6149262..1b7287a 100644
+--- a/test/android/test_touch_overlay.py
++++ b/test/android/test_touch_overlay.py
+@@ -40,9 +40,9 @@ public class OverlayTest {
+   v=new TouchOverlayView(new Context(),new TouchOverlayView.Listener(){public void input(int m,int a,boolean b){mask=m;axis=a;active=b;}public void reset(){mask=axis=0;active=false;}});
+   v.restoreDefaults();v.resize(2340,1080);r=rects();
+   Field sf=v.getClass().getDeclaredField("steer");sf.setAccessible(true);RectF sr=(RectF)sf.get(v);
+-  event(0,0,new int[]{9},new float[]{sr.centerX()-sr.width()*.15f},new float[]{sr.centerY()});check(active&&axis==-65535);
++  event(0,0,new int[]{9},new float[]{sr.centerX()-sr.width()*.15f},new float[]{sr.centerY()});check(active&&axis<0);
+   event(2,0,new int[]{9},new float[]{sr.centerX()},new float[]{sr.centerY()});check(active&&axis==0);
+-  event(2,0,new int[]{9},new float[]{sr.centerX()+sr.width()*.15f},new float[]{sr.centerY()});check(active&&axis==65535);
++  event(2,0,new int[]{9},new float[]{sr.centerX()+sr.width()*.15f},new float[]{sr.centerY()});check(active&&axis>0);
+   event(1,0,new int[]{9},new float[]{sr.centerX()},new float[]{sr.centerY()});check(!active&&axis==0);
+   System.out.println("PASS: overlay geometry at 70/100/140%, mirror presets, drag/save, normalized resize, overlap rejection, multi-touch and recovery");
+  }
+@@ -89,11 +89,45 @@ files['OverlayTest.java']=files['OverlayTest.java'].replace('  System.out.printl
+   event(1,0,new int[]{1},new float[]{r[0].centerX()},new float[]{r[0].centerY()});
+   check(Math.abs(r[5].centerX()-old)<1);check(v.saveLayout());check(mask==0);
+   System.out.println(''')
++# Controls keep SafeEdge's distance (100 at the sides, 35 above and below); the free edge touches the control beside it.
++files['android/view/WindowInsets.java']='package android.view; public class WindowInsets {}'
++files['com/dethrace/android/SafeEdge.java']="""package com.dethrace.android; class SafeEdge {
++ static int side(android.content.Context c,android.view.WindowInsets i){return 100;}
++ static int end(android.content.Context c,android.view.WindowInsets i){return 35;} }"""
++files['android/view/View.java']=files['android/view/View.java'].replace('public int getWidth()','public View getRootView(){return this;} public Context getContext(){return null;} public WindowInsets getRootWindowInsets(){return null;} public WindowInsets onApplyWindowInsets(WindowInsets i){return i;} public int getWidth()')
++files['OverlayTest.java']=files['OverlayTest.java'].replace('check(rr.left>=0 && rr.right<=w && rr.top>=0 && rr.bottom<=1080);','check(rr.left>=100 && rr.right<=w-100 && rr.top>=35 && rr.bottom<=1045);').replace('  // Two pointers on gas','''  for(float[] at:new float[][]{{2339,1000},{2300,1079}}) {
++    event(5,1,new int[]{7,30},new float[]{x,at[0]},new float[]{y,at[1]});check(mask==1);
++    event(6,0,new int[]{7,30},new float[]{x,at[0]},new float[]{y,at[1]});check(mask==1);
++    event(5,0,new int[]{7,30},new float[]{x,at[0]},new float[]{y,at[1]});
++    event(6,1,new int[]{7,30},new float[]{x,at[0]},new float[]{y,at[1]});check(mask==1);
++  }
++  // Two pointers on gas''')
++# The game hears where the controls are after every layout, also after a drag in the editor and in the mirrored preset.
++files['OverlayTest.java']=files['OverlayTest.java'].replace('public void reset(){mask=axis=0;active=false;}});\n static void check(','public void reset(){mask=axis=0;active=false;}public void layout(float[] p){parts=p;}});\n static float[] parts;\n static void check(',1).replace('  v.restoreDefaults();v.resize(2340,1080);RectF[] r=rects();','''  new Context().getSharedPreferences("controls",0).edit().putFloat("control_x_1",.5f).putFloat("control_y_1",.5f).apply();
++  for(boolean mirror:new boolean[]{false,true}) {
++    v.restoreDefaults();v.setPreset(mirror);v.resize(2340,1080);check(parts.length==36);
++    for(int i=0;i<8;i++){RectF b=rects()[i];check(Math.abs(parts[4*i]*2340-b.left)<.1f&&Math.abs(parts[4*i+1]*1080-b.top)<.1f&&Math.abs(parts[4*i+2]*2340-b.right)<.1f&&Math.abs(parts[4*i+3]*1080-b.bottom)<.1f);}
++    check(mirror?parts[32]>.5f:parts[34]<.5f);
++  }
++  float[] moved=new float[36];TouchOverlayView custom=new TouchOverlayView(new Context(),new TouchOverlayView.Listener(){public void input(int m,int a,boolean b){}public void reset(){}public void layout(float[] p){System.arraycopy(p,0,moved,0,36);}});
++  custom.resize(2340,1080);check(Math.abs(moved[4]+moved[6]-1)<.001f&&Math.abs(moved[5]+moved[7]-1)<.001f);
++  new Context().getSharedPreferences("controls",0).edit().putFloat("control_x_1",-1f).putFloat("control_y_1",-1f).apply();
++  v.restoreDefaults();v.resize(2340,1080);RectF[] r=rects();''',1)
++# Android's rule: the window over a SurfaceView shows what was VISIBLE at its last layout, and only GONE asks for a layout.
++files['android/view/View.java']=files['android/view/View.java'].replace('public int getWidth()','''public static final int VISIBLE=0,INVISIBLE=4,GONE=8; int visibility; boolean layoutRequested=true; public boolean shown;
++ public int getVisibility(){return visibility;} public void requestLayout(){layoutRequested=true;}
++ public void setVisibility(int v){if(((v^visibility)&GONE)!=0)requestLayout();visibility=v;}
++ public void traverse(){if(layoutRequested)shown=visibility==VISIBLE;layoutRequested=false;} public int getWidth()''',1)
++files['OverlayTest.java']=files['OverlayTest.java'].replace('  System.out.println(','''  for(int race=0;race<2;race++) {
++    v.setVisibility(View.INVISIBLE);v.traverse();check(!v.shown);
++    v.setVisibility(View.VISIBLE);v.traverse();check(v.shown);
++  }
++  System.out.println(''')
+ with tempfile.TemporaryDirectory() as d:
+     d=Path(d)
+     for name,code in files.items():
+         p=d/name;p.parent.mkdir(parents=True,exist_ok=True);p.write_text(code)
+-    p=d/'com/dethrace/android/TouchOverlayView.java';p.parent.mkdir(parents=True);p.write_text((root/'android/app/src/main/java/com/dethrace/android/TouchOverlayView.java').read_text())
++    p=d/'com/dethrace/android/TouchOverlayView.java';p.parent.mkdir(parents=True,exist_ok=True);p.write_text((root/'android/app/src/main/java/com/dethrace/android/TouchOverlayView.java').read_text())
+     jdk=os.environ.get('JAVA_HOME','/workspace/scratch/7688438f9497/toolchains/jdk-17')
+     subprocess.run([jdk+'/bin/javac','-d',str(d)]+[str(p) for p in d.rglob('*.java')],check=True)
+     subprocess.run([jdk+'/bin/java','-cp',str(d),'OverlayTest'],check=True)

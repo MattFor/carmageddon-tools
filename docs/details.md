@@ -1,24 +1,61 @@
 # Details
 
-Two routes make Carmageddon playable on modern 64-bit-only Android phones.
+[Dethrace](https://github.com/dethrace-labs/dethrace) is the code of Carmageddon, rebuilt from the original program. [armac911/Carmageddon-Android-Port](https://github.com/armac911/Carmageddon-Android-Port) builds it for 64-bit ARM. `carmageddon-build` takes a fixed commit of that port, applies `android/port.patch`, adds the save backup and packs your data files. It runs as native code, without a translator.
 
-## Route A: native ARM64 Dethrace (recommended)
+## Data files
 
-[armac911/Carmageddon-Android-Port](https://github.com/armac911/Carmageddon-Android-Port) (GPLv3) builds [dethrace-labs/dethrace](https://github.com/dethrace-labs/dethrace) natively for `arm64-v8a` with 16 KB ELF alignment, widescreen modes, 60–144 FPS support, touch and gamepad controls, OGG music, and separate installs/saves for Carmageddon and Splat Pack.
+`carmageddon-build` takes the folder that holds one or both of these files:
 
-| Field       | Value                                                              |
-|-------------|--------------------------------------------------------------------|
-| Package     | `com.androgaming.carma.next` (`0.9.7`, versionCode `32`)           |
-| APK SHA-256 | `ca8163b3991a4078b80a3ee0cc74a4dad864a5e6a16967e214b08d7ceee1b3d8` |
-| Permissions | `VIBRATE` only (no `INTERNET` or storage permissions)              |
+| File                             | Game        |
+|----------------------------------|-------------|
+| `carmageddon-original-data.zip`  | Carmageddon |
+| `carmageddon-splatpack-data.zip` | Splat Pack  |
 
-After running `carmageddon-install dethrace`, open Carmageddon Android Port, select Carmageddon (and optionally Splat Pack), tap **Import ZIP or GOG installer**, and pick the pushed ZIP files from `Download/`. You can delete the ZIPs after import succeeds.
+`carmageddon-pack-data` makes them. It keeps the folders `DATA` and `MUSIC` and leaves the DOS programs out. When one game is not in the APK, its start opens the page of the port that imports a ZIP or a GOG installer.
 
-## Route B: 2013 Stainless Games mobile remaster via Armbat
+## Options
 
-The official Android remaster (`com.stainlessgames.carmageddon`, `1.8.507`) is 32-bit `armeabi-v7a` only. It runs in [dima-xd/armbat](https://github.com/dima-xd/armbat) `v0.2.2`+ (including PR #275 fixing FMOD audio on Android 17). When the matching OBB is present, `ParsonsLoader` skips Google Play Licensing and runs offline.
+| Variable           | Default                      | Use                                             |
+|--------------------|------------------------------|-------------------------------------------------|
+| `ANDROID_HOME`     | none                         | the Android SDK                                 |
+| `ANDROID_NDK_HOME` | the one in the SDK           | the Android NDK                                 |
+| `WORK`             | `~/.cache/carmageddon-tools` | the build folder                                |
+| `JOBS`             | one for each processor       | compiler jobs                                   |
+| `KEYSTORE`         | made on first use            | the signing key; `none` leaves the APK unsigned |
+| `KEY_ALIAS`        | `port`                       | the name of the key in the keystore             |
+| `KEY_PASS_FILE`    | none                         | a file with the password of your keystore       |
+| `EDITION_VERSION`  | newest release               | the version after `MattFor Edition` in the app  |
 
-| File                                          | Size             | SHA-256                                                            |
-|-----------------------------------------------|------------------|--------------------------------------------------------------------|
-| `com.stainlessgames.carmageddon_1.8.507.apk`  | 69,443,467 bytes | `71c449d4a77b2226577908f3864e9d3c0fb14f01b88d155d04269e429c13251b` |
-| `main.507.com.stainlessgames.carmageddon.obb` | 78,692,000 bytes | `f35bed98ef82c7c5b316437a3bb5cb89d2c0f917f06a9e07e4718024dc4a59e3` |
+The key is in `~/.local/share/carmageddon-tools/key.jks`. Keep it: Android installs an update only when it has the same signature. Without the key you must remove the app, and that deletes its progress.
+
+## What the patch changes
+
+- The icon starts the game. On the first start it unpacks the data and shows the progress.
+- The settings page of the port moved to the menu of the icon. It shows `MattFor Edition` and its version.
+- The picture fills the screen, and the limit is 120 frames per second. You can change both in the settings.
+- The menus of the game fill the height of the screen.
+- Buttons, counters and dials keep a distance from the screen edges: 44 dp at the sides, or the camera cutout when it is wider, and 14 dp at the top and bottom. The dials and the power-up icons move off the touch controls.
+- A touch at the very edge still reaches the control beside it.
+- Damage, the camera and the map work above 100 frames per second.
+- A quick tap in a menu is not lost.
+- Some faults in the drawing, sound and memory code are fixed.
+- Saves are in a folder of their own, so a backup holds no game data.
+
+## An older installation
+
+The app has its own package name, `com.dethrace.carmageddon`. It installs beside the app of the port and does not see its saves.
+
+## Run the build in a sandbox
+
+The build runs the Gradle scripts of another project. To run it in a sandbox, make the repository, the data folder and `WORK` visible there, and set `KEYSTORE=none`. Then sign the APK outside with `apksigner`.
+
+## Licences
+
+| Part                               | Licence                                        |
+|------------------------------------|------------------------------------------------|
+| scripts, save backup, documents    | MIT, [LICENSE](../LICENSE)                     |
+| `android/port.patch`               | GPL-3.0, [android/LICENSE](../android/LICENSE) |
+| Carmageddon Android Port, Dethrace | GPL-3.0                                        |
+| SDL 2                              | zlib                                           |
+
+The patch holds lines of the port as context, so it has the licence of the port. The README of Dethrace also says that its code is for non-commercial use only. The game data belongs to its owner.
