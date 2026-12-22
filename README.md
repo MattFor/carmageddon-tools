@@ -5,7 +5,7 @@
 
 Data packager and Android installer for Carmageddon and Splat Pack on 64-bit phones (native Dethrace and 2013 mobile).
 
-![Pack the data of a PC copy into a ZIP, the Android port ready to race with it, and the start of a race and a crash in Dethrace on a PC](docs/images/showcase.png)
+![Pack the data of a PC copy into a ZIP, the Android port ready to race with it, a race on the phone with touch controls, and a crash in Dethrace on a PC](docs/images/showcase.png)
 
 ## Features
 
